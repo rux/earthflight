@@ -5,6 +5,28 @@ import Foundation
 // target defaults to MainActor isolation and the sky gradient reads them from
 // a background task.
 nonisolated enum EarthflightTuning {
+    // MARK: - Launch and Jump To
+
+    // South Bank by Westminster Bridge, looking across the Thames towards Parliament.
+    static let launchLatitudeDegrees = 51.5001
+    static let launchLongitudeDegrees = -0.1196
+    // Compass degrees clockwise from true north, with Big Ben just right of centre.
+    static let launchBearingDegrees = 270.0
+    // Seconds to show the launch panel before fading, regardless of tile progress.
+    static let introHoldSeconds = 5.0
+    // Percentage of Cesium's visited tiles loaded before revealing a Jump To destination.
+    static let revealLoadPercent: Float = 85
+    // Seconds above the threshold to ignore brief pauses in refinement.
+    static let terrainSettleSeconds = 0.35
+    // Seconds before revealing even a partial view on a slow connection.
+    static let hazeMaximumWaitSeconds = 6.0
+    // Seconds for the haze to clear after either hold.
+    static let hazeFadeSeconds = 3.0
+    // Metres around the head, beyond the panels and overhead credits.
+    static let hazeRadiusMeters: Float = 3
+    // Pale atmospheric blue in sRGB, each channel from zero to one.
+    static let hazeColor = SIMD3<Double>(0.63, 0.76, 0.86)
+
     // MARK: - Controller
 
     // Fraction of full stick travel ignored around centre. Past it, response
@@ -68,10 +90,10 @@ nonisolated enum EarthflightTuning {
 
     // MARK: - Jump To
 
-    static let jumpHeightAboveGroundMeters: Double = 500
+    static let jumpHeightAboveGroundMeters: Double = 200
 
-    // How long the Jump To card names the place a jump arrived at. Flight
-    // carries on while it shows, and `+` starts another jump straight away.
+    // Minimum seconds to name the destination. The card stays longer if the
+    // haze is still opaque. Flight and another jump remain available.
     static let jumpArrivalCardSeconds: Double = 3
 
     // MARK: - Planetary precision

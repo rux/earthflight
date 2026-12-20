@@ -93,6 +93,17 @@ final class Gamepad {
         return (flight, rightStick.y)
     }
 
+    /// One-shot actions already dismiss the intro in their press handlers.
+    /// Include unused face buttons and D-pad directions as well as flight input.
+    var hasHeldInput: Bool {
+        guard let pad = boundController?.extendedGamepad else { return false }
+        return pad.leftShoulder.isPressed || pad.rightShoulder.isPressed ||
+            pad.leftTrigger.isPressed || pad.rightTrigger.isPressed ||
+            pad.leftThumbstickButton?.isPressed == true ||
+            pad.buttonB.isPressed || pad.buttonX.isPressed || pad.buttonY.isPressed ||
+            pad.dpad.left.isPressed || pad.dpad.right.isPressed
+    }
+
     /// The element behind each one-shot button. `buttonMenu` is the primary
     /// menu button and `buttonOptions` the secondary one: + and - on a Switch
     /// Pro.

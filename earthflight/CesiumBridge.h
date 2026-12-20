@@ -114,6 +114,8 @@ typedef struct {
 /// The credits for the last published selection, most used first, which
 /// is the order Google asks for. Empty until the first published selection.
 @property (class, nonatomic, readonly) NSString *attribution NS_SWIFT_UI_ACTOR;
+/// Current view's load percentage, zero until it publishes drawable terrain.
+@property (class, nonatomic, readonly) float terrainLoadPercent NS_SWIFT_UI_ACTOR;
 /// Casts a ray along geodetic down from `ecefPosition` against tiles already
 /// loaded, preferring the most detailed. It loads nothing, so it costs no
 /// network or RealityKit work, and anything above the point never counts.

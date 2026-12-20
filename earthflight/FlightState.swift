@@ -144,16 +144,18 @@ final class FlightState {
     )
 
     /// The launch pose over London. The render origin starts 1.5 m below the
-    /// craft: with `earthRoot` at identity on the first frame, that puts the
+    /// craft. That puts the
     /// craft, the wearer's eye point, at standing head height above the
     /// immersive space's floor origin.
-    convenience init() {
+    convenience init(bearingDegrees: Double = 0) {
         self.init(
-            longitudeDegrees: -0.1278,
-            latitudeDegrees: 51.5074,
+            longitudeDegrees: EarthflightTuning.launchLongitudeDegrees,
+            latitudeDegrees: EarthflightTuning.launchLatitudeDegrees,
             ellipsoidHeightMeters: 121.5,
             renderOriginEllipsoidHeightMeters: 120
         )
+        // Positive yaw about local up turns left, opposite a compass bearing.
+        headingRadians = Self.wrapped(-bearingDegrees * .pi / 180)
     }
 
     /// A level craft facing north. The render origin is at the craft unless a
@@ -280,7 +282,7 @@ final class FlightState {
 
     // MARK: - Moving the craft
 
-    /// A right-stick click: back to the launch attitude, wherever the craft is.
+    /// A right-stick click: level and facing north, wherever the craft is.
     func resetView() {
         headingRadians = 0
         pitchRadians = 0

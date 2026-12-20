@@ -591,6 +591,7 @@ struct Session {
     // Release these references before the tileset is destroyed.
     std::vector<Tile::ConstPointer> displayedTiles;
     double maximumHoldSeconds;
+    float terrainLoadPercent = 0;
     double incompleteSeconds = 0;
 #if DEBUG
     size_t failedTiles = 0;
@@ -937,6 +938,8 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
     // when a turn briefly leaves no drawable replacement at all.
     const bool publish = selectionIsComplete || (recovering && selection.count > 0);
     if (publish) session->displayedTiles = result.tilesToRenderThisFrame;
+    session->terrainLoadPercent = publish && selection.count > 0
+        ? session->tileset->computeLoadProgress() : 0;
     session->tileset->loadTiles();
     if (!publish) return nil;
 
@@ -972,6 +975,10 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
         wgs84.cartesianToCartographic(hit->ecefPosition);
     if (!cartographic) return none;
     return {cartographic->height, hit->geometricErrorMeters};
+}
+
++ (float)terrainLoadPercent {
+    return session ? session->terrainLoadPercent : 0;
 }
 
 + (double)secondsSinceRateLimit {

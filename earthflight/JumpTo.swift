@@ -62,7 +62,7 @@ final class JumpTo {
     private(set) var arrivedPlace: Place?
     private var pendingDestination: Destination?
     private var operationTask: Task<Void, Never>?
-    private var arrivalDismissal: Task<Void, Never>?
+    private var earliestArrivalDismissal: ContinuousClock.Instant?
     private var lastTranscriptChange: ContinuousClock.Instant?
 
     var isActive: Bool { phase != .idle }
@@ -127,25 +127,19 @@ final class JumpTo {
     func takePendingDestination() -> Destination? {
         guard let destination = pendingDestination else { return nil }
         finish()
-        showArrival(at: destination.place)
+        arrivedPlace = destination.place
+        earliestArrivalDismissal = .now + .seconds(EarthflightTuning.jumpArrivalCardSeconds)
         return destination
     }
 
-    private func showArrival(at place: Place) {
-        arrivalDismissal?.cancel()
-        arrivedPlace = place
-        arrivalDismissal = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(EarthflightTuning.jumpArrivalCardSeconds))
-            // Cancelled by a new jump or the session's end, either of which
-            // may already have put a newer place on the card.
-            guard !Task.isCancelled else { return }
-            self?.arrivedPlace = nil
-        }
+    /// Keep the destination in view throughout the opaque hold, even on a slow jump.
+    func updateArrivalCard(isCovered: Bool) {
+        guard !isCovered, let earliestArrivalDismissal, .now >= earliestArrivalDismissal else { return }
+        hideArrival()
     }
 
     private func hideArrival() {
-        arrivalDismissal?.cancel()
-        arrivalDismissal = nil
+        earliestArrivalDismissal = nil
         arrivedPlace = nil
     }
 

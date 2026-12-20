@@ -19,6 +19,7 @@ see the shape of the thing quickly, not as work to redo.
 | 10 | Giant mode | The D-pad scales the wearer in doublings, so binocular depth reads at city distances rather than only up against a building |
 | 11 | Review and repair | Failed tiles no longer freeze streaming, straight flight follows great circles over the poles, each texture is held once, level of detail is tuned in headset pixels, and the controller is read once a frame |
 | 12 | Tidy for reading | Swift-native bridge names, the frame's tile selection returned as a value, one texel-to-texture path, and head-up display marks drawn at the distance of the ground they cover. Builds and passes the tests; not yet checked by the owner on the headset |
+| 13 | Level flight and the reveal | The craft keeps a heading and nothing else: the right stick tilts the view from level to straight down, and a button glides between the two. Launch is at 1:128 by Westminster Bridge behind a title card, and launch and every jump rise from black into a haze that clears nearest ground first. Also the move to visionOS 27.3 and Cesium Native 0.67, simpler streaming and a simpler speed curve |
 
 ## Where it stands
 

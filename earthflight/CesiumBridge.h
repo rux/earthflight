@@ -46,7 +46,6 @@ typedef struct {
     uint32_t loadingDescendantLimit;
     uint32_t maximumSimultaneousTileLoads;
     int64_t maximumCachedBytes;
-    double loadPriorityDistanceWeight;
     double maximumHoldSeconds;
 } CesiumTileSelectionSettings;
 
@@ -99,16 +98,15 @@ typedef struct {
     NS_SWIFT_NAME(startTiles(apiKey:settings:onPrepareTile:onTileFreed:)) NS_SWIFT_UI_ACTOR;
 /// Selects tiles for one frame and starts whatever loads that needs. The camera
 /// is the wearer's head in ECEF; direction and up need not be unit length or
-/// exactly perpendicular. Look-ahead is an ECEF displacement in metres for load order only.
+/// exactly perpendicular.
 ///
 /// Returns nil to keep the previous view during a short handoff. If loading
 /// stalls, returns the ready part of the current selection as it fills in.
 + (nullable NSArray<NSNumber *> *)updateTilesWithCameraPosition:(simd_double3)ecefPosition
                                                       direction:(simd_double3)ecefDirection
                                                              up:(simd_double3)ecefUp
-                                                      lookAhead:(simd_double3)ecefLookAhead
                                                       deltaTime:(double)deltaTime
-    NS_SWIFT_NAME(updateTiles(cameraPosition:direction:up:lookAhead:deltaTime:)) NS_SWIFT_UI_ACTOR;
+    NS_SWIFT_NAME(updateTiles(cameraPosition:direction:up:deltaTime:)) NS_SWIFT_UI_ACTOR;
 /// Answers one `onPrepareTile`. The session owns pending preparations on the main queue.
 + (void)finishPreparingTile:(uint64_t)tileIdentifier succeeded:(BOOL)succeeded NS_SWIFT_UI_ACTOR;
 /// The credits for the last published selection, most used first, which

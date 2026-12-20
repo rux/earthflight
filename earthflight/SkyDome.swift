@@ -24,9 +24,8 @@ import simd
 // row lands) has to track current geodetic up, not the render frame's own Y
 // axis. Those coincide only where the render origin was last set; 50 km away
 // they differ by about 0.45 degrees, then snap back at the next rebase.
-// `SkyDome.update` therefore orients the entity to
-// `FlightState.renderLocalFromCraftTangent`, which depends only on the craft's
-// position, not on its attitude.
+// `SkyDome.orientation` therefore turns the entity to geodetic up at the
+// craft, which depends only on where the craft is.
 
 /// Geometry and density of the modelled atmosphere. These describe the world
 /// rather than taste, so they are not in `EarthflightTuning`.
@@ -397,6 +396,26 @@ final class SkyDome {
         ))
     }
 
+    /// Turns the dome's +Y, the gradient's zenith, to geodetic up at the
+    /// craft, in the current render frame.
+    ///
+    /// Up comes from the craft's latitude and longitude, which give the normal
+    /// at the surface directly below. Cesium's tangent frame instead evaluates
+    /// the ellipsoid normal at the airborne position itself, and at lunar
+    /// distance that tilts the sky by up to 0.19 degrees.
+    nonisolated static func orientation(
+        renderLocalFromEcef: simd_double4x4,
+        cartographic: CesiumCartographic
+    ) -> simd_quatf {
+        let latitude = cartographic.latitudeDegrees * .pi / 180
+        let longitude = cartographic.longitudeDegrees * .pi / 180
+        let upEcef = SIMD4<Double>(
+            cos(latitude) * cos(longitude), cos(latitude) * sin(longitude), sin(latitude), 0
+        )
+        let up = simd_make_double3(renderLocalFromEcef * upEcef)
+        return simd_quatf(from: [0, 1, 0], to: SIMD3<Float>(up))
+    }
+
     func update(
         renderLocalFromEcef: simd_double4x4,
         renderLocalPosition: SIMD3<Double>,
@@ -405,17 +424,10 @@ final class SkyDome {
     ) {
         entity.position = SIMD3<Float>(renderLocalPosition)
         let ellipsoidHeightMeters = cartographic.ellipsoidHeightMeters
-
-        // Cesium's tangent frame evaluates the ellipsoid normal at the airborne
-        // ECEF position. At lunar distance that tilts the sky by up to 0.19°.
-        // Geodetic latitude gives the normal at the surface directly below us.
-        let latitude = cartographic.latitudeDegrees * .pi / 180
-        let longitude = cartographic.longitudeDegrees * .pi / 180
-        let upEcef = SIMD4<Double>(
-            cos(latitude) * cos(longitude), cos(latitude) * sin(longitude), sin(latitude), 0
+        let orientation = Self.orientation(
+            renderLocalFromEcef: renderLocalFromEcef,
+            cartographic: cartographic
         )
-        let up = simd_make_double3(renderLocalFromEcef * upEcef)
-        let orientation = simd_quatf(from: [0, 1, 0], to: SIMD3<Float>(up))
         entity.orientation = orientation
         applyRadius(ellipsoidHeightMeters: ellipsoidHeightMeters)
         starField.update(

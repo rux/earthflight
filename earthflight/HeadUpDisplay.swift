@@ -3,8 +3,8 @@ import RealityKit
 import UIKit
 import simd
 
-/// How the nose mark is drawn. A ring leaves whatever the craft is pointed at
-/// visible through the middle; a filled disc covers it.
+/// How the centre mark is drawn. A ring leaves whatever it marks visible
+/// through the middle; a filled disc covers it.
 enum HeadUpDisplayCircleStyle {
     case outlineRing
     case filledDisc
@@ -17,54 +17,45 @@ enum HeadUpDisplayMode {
     case hidden
 }
 
-/// Two marks that say where the craft is pointed and where level is: a ring on
-/// the nose axis, and a bar lying in the local horizontal plane with a gap the
-/// ring sits in. At launch the ring sits exactly in that gap. Pitch the nose
-/// down and the ring goes down with it while the bar stays on the horizon; roll
-/// and the bar tilts while the ring stays where it is.
+/// Two marks straight ahead of the wearer: a ring, and a level bar through it
+/// with a gap the ring sits in. Straight ahead is fixed in the room. It is the
+/// craft's nose while the view is level, and tips down from the nose with the
+/// view tilt until, in the overhead view, it points straight down. So the ring
+/// is on the ground the view is centred on: the horizon ahead when level, the
+/// spot below the wearer when overhead. Level, the bar lies along the horizon.
 ///
 /// A mark has a direction and a distance, and the two are settled separately.
 ///
-///  * **Direction comes from the wearer's head.** The marks keep the craft's
-///    orientation but hang from wherever the head is, so the ring is exactly
-///    along the nose from the eyes however the wearer leans, and at any
-///    distance. That is also the right point to mark: the world streams past
-///    the wearer along the nose, so what lies along the nose *from the head* is
-///    what the wearer is flying at. Following the head costs a frame or so of
-///    tracking lag, which shows only as a slight swim of a near mark during a
-///    fast lean.
-///  * **Distance comes from the ground.** Each mark is drawn as far away as the
-///    ground it covers: the ring where the nose meets the ground, the bar at
-///    the horizon. The ground is taken as a sphere at the height last measured
-///    below the craft, which costs nothing and is exact on flat ground; on
-///    steep relief the ring can sit off the true surface. Distance changes
-///    nothing one eye can see, because the marks are sized in angles. What it
-///    sets is binocular depth, so the eyes can hold a mark and the ground
-///    behind it at once. Giant mode is where that matters: the world is at
-///    arm's length, and a mark left far away is seen double against it.
+///  * **Direction comes from the wearer's head.** The marks hang from wherever
+///    the head is, so the ring is exactly straight ahead of the eyes however
+///    the wearer leans, and at any distance. Following the head costs a frame
+///    or so of tracking lag, which shows only as a slight swim of a near mark
+///    during a fast lean.
+///  * **Distance comes from the ground.** The marks are drawn as far away as
+///    the ground the ring covers: where the ray straight ahead meets it, or
+///    the horizon when that ray clears it. The ground is taken as a sphere at
+///    the height last measured below the craft, which costs nothing and is
+///    exact on flat ground; on steep relief the ring can sit off the true
+///    surface. Distance changes nothing one eye can see, because the marks are
+///    sized in angles. What it sets is binocular depth, so the eyes can hold a
+///    mark and the ground behind it at once. Giant mode is where that matters:
+///    the world is at arm's length, and a mark left far away is seen double
+///    against it.
 ///
-/// Both distances shrink with the world in giant mode, like the ground itself.
+/// The distance shrinks with the world in giant mode, like the ground itself.
 ///
-/// Everything lives in the craft's own frame, so the marks need the craft's
-/// attitude and nothing else: no render frame, no floating origin, no ECEF.
-/// Heading cancels out of `horizonOrientation` exactly, which is the geometric
-/// statement of the fact that yawing does not move the horizon in the view.
-///
-/// The bar tracks *local horizontal*, not the true visible horizon, which dips
-/// below it by `acos(R / (R + h))`: 0.35 degrees at the launch height, 1 degree
-/// at 1 km, 10 degrees at 100 km, 30 degrees at 1,000 km. Tracking the true
-/// horizon would hold the bar off the ring at startup and, higher up, draw a
-/// straight line tangent to a small round limb. Local horizontal is what an
-/// attitude indicator shows, and what "level" means here.
+/// The display sits where the craft does in the room, which never changes: the
+/// view tilt turns the world, not the marks. So the marks need the tilt and a
+/// height and nothing else: no heading, no render frame, no floating origin,
+/// no ECEF.
 ///
 /// The marks ignore depth, so terrain never buries them. The altimeter is a
 /// third, optional mark: a small reading of the height above the measured
-/// ground, parented to the bar so it rides on the end of its right arm through
-/// pitch and roll.
+/// ground, parented to the bar so it rides on the end of its right arm.
 @MainActor
 final class HeadUpDisplay {
     /// Parent of both marks, placed once at the craft's fixed pose in the
-    /// immersive world. Enable or disable it to show or hide the whole display.
+    /// immersive world, where straight ahead is -Z.
     let entity = Entity()
 
     // Both meshes are built one metre from their entity's origin, so an
@@ -93,9 +84,9 @@ final class HeadUpDisplay {
         entity.addChild(ring)
         entity.addChild(horizonBar)
 
-        // A point on the same horizontal arc as the arm, so it stays on the
-        // horizon. Rotating local +Z by minus the arc angle points it back at
-        // the wearer, which is the way the text's front face looks.
+        // A point on the same arc as the arm, at its outer end. Rotating local
+        // +Z by minus the arc angle points it back at the wearer, which is the
+        // way the text's front face looks.
         let armEndAngle = Float(
             (Self.horizonBarGapHalfAngleDegrees + EarthflightTuning.headUpDisplayHorizonBarArmLengthDegrees) *
                 .pi / 180
@@ -118,48 +109,46 @@ final class HeadUpDisplay {
         secondsUntilAltimeterRefresh = 0
     }
 
+    /// `viewTiltRadians` is how far straight ahead is tipped below level.
     /// `groundDistanceHeightMeters` places the marks and should change
     /// smoothly; `altimeterHeightMeters` is the reading. `headWorldPosition` is
     /// nil until the head has been tracked, and the craft's own position then
     /// stands in for it.
     ///
-    /// The Jump To card and the gamepad warning are billboarded at the same
+    /// `isSuppressed` hides the marks while the haze or a panel is up. The
+    /// Jump To card and the gamepad warning are billboarded at the same
     /// azimuth a metre and a quarter ahead, and the marks ignore depth, so they
-    /// would otherwise be drawn over their text. Hiding them while either is up
-    /// is simpler than sorting them; without a gamepad there is no flying to
-    /// mark anyway.
+    /// would otherwise be drawn over their text. Hiding them is simpler than
+    /// sorting them; without a gamepad there is no flying to mark anyway.
     func update(
-        craftOrientation: simd_quatf,
-        viewTilt: simd_quatf,
+        viewTiltRadians: Double,
         groundDistanceHeightMeters: Double,
         altimeterHeightMeters: Double,
         headWorldPosition: SIMD3<Float>?,
         worldScale: Double,
-        isJumpToCardShown: Bool,
-        isGamepadWarningShown: Bool,
+        isSuppressed: Bool,
         deltaTime: TimeInterval
     ) {
-        entity.isEnabled = mode != .hidden && !isJumpToCardShown && !isGamepadWarningShown
+        entity.isEnabled = mode != .hidden && !isSuppressed
         guard entity.isEnabled else {
             return
         }
 
-        // Geodetic up in the craft's axes, where the nose is -Z. The head is
-        // in room metres, which are `1 / worldScale` world metres each.
-        // Tilt geodetic up with the world. The upright crosshair and its
-        // altimeter share the depth of the centre ray throughout the tilt.
-        let up = viewTilt.act(craftOrientation.inverse.act(SIMD3<Float>(0, 1, 0)))
+        // Geodetic up in the display's frame. The tilt tips the world about
+        // the wearer's right, so up leans back, towards +Z, by the same angle.
+        // The head is in room metres, which are `1 / worldScale` world metres
+        // each.
+        let up = SIMD3<Float>(0, Float(cos(viewTiltRadians)), Float(sin(viewTiltRadians)))
         let head = headWorldPosition.map { entity.convert(position: $0, from: nil) } ?? .zero
         let headHeightMeters = groundDistanceHeightMeters + Double(simd_dot(head, up)) / worldScale
-        let noseDistance = worldScale * Self.groundDistanceMeters(
+        let distance = Float(worldScale * Self.groundDistanceMeters(
             heightMeters: headHeightMeters,
-            sineOfElevation: Double(-up.z)
-        )
-        ring.position = head
-        ring.scale = .init(repeating: Float(noseDistance))
-        horizonBar.position = head
-        horizonBar.scale = .init(repeating: Float(noseDistance))
-        horizonBar.orientation = Self.horizonOrientation(craftOrientation: craftOrientation)
+            sineOfElevation: -sin(viewTiltRadians)
+        ))
+        for mark in [ring, horizonBar] {
+            mark.position = head
+            mark.scale = .init(repeating: distance)
+        }
 
         altimeter.isEnabled = mode == .marksAndAltimeter
         guard altimeter.isEnabled else {
@@ -183,7 +172,7 @@ final class HeadUpDisplay {
     /// with local up: -1 straight down, 0 level.
     ///
     /// The two cases meet at the ray that grazes the horizon, so a mark moves
-    /// out to the horizon and stops there as the nose comes up, with no jump.
+    /// out to the horizon and stops there as the view comes up, with no jump.
     nonisolated static func groundDistanceMeters(
         heightMeters: Double,
         sineOfElevation: Double
@@ -232,28 +221,6 @@ final class HeadUpDisplay {
         altimeterText.position = [-mesh.bounds.max.x * scale, armTop + gap - mesh.bounds.min.y * scale, 0]
     }
 
-    /// Orientation of the horizon bar within the craft's frame, given the
-    /// craft-local -> local-horizontal attitude. Only pitch and roll survive:
-    /// the craft's geodetic up in craft coordinates is
-    /// `(cos(pitch) sin(roll), cos(pitch) cos(roll), -sin(pitch))`, with no
-    /// heading term at all.
-    ///
-    /// The projection cannot degenerate, because `advance` clamps pitch to
-    /// `maximumPitchFromHorizonDegrees`; at 80 degrees the projected direction
-    /// still has 17 per cent of its full length.
-    nonisolated static func horizonOrientation(
-        craftOrientation: simd_quatf
-    ) -> simd_quatf {
-        let up = craftOrientation.inverse.act(SIMD3<Float>(0, 1, 0))
-        let nose = SIMD3<Float>(0, 0, -1)
-        // Drop the nose's vertical component to get the point of the horizon the
-        // bar's gap straddles. Nose down leaves it above the nose, which is
-        // where the horizon actually is.
-        let alongHorizon = simd_normalize(nose - simd_dot(nose, up) * up)
-        let right = simd_cross(alongHorizon, up)
-        return simd_quatf(simd_float3x3(columns: (right, up, -alongHorizon)))
-    }
-
     /// Half the angular width of the bar's gap. Derived from the ring so the gap
     /// always fits the circle, with the tuned margin either side of it.
     nonisolated static var horizonBarGapHalfAngleDegrees: Double {
@@ -261,7 +228,7 @@ final class HeadUpDisplay {
             EarthflightTuning.headUpDisplayHorizonBarGapMarginDegrees
     }
 
-    /// A flat ring one metre down the nose axis, or a disc when the style asks
+    /// A flat ring one metre straight ahead, or a disc when the style asks
     /// for one. The stroke is measured radially in degrees, like everything
     /// else here.
     private static func ringMesh() -> MeshResource {
@@ -304,10 +271,10 @@ final class HeadUpDisplay {
         return try! .generate(from: [descriptor])
     }
 
-    /// Two arms either side of the gap, each an arc of the horizontal circle
-    /// one metre around the origin. Every point on an arc therefore lies
-    /// exactly on the horizon however long the arm is, where a flat bar would
-    /// only touch it at the centre and drift above it towards the ends.
+    /// Two arms either side of the gap, each an arc of the level circle one
+    /// metre around the origin. Every point on an arc therefore lies exactly
+    /// at eye level however long the arm is, where a flat bar would only touch
+    /// it at the centre and drift above it towards the ends.
     private static func horizonBarMesh() -> MeshResource {
         let halfThickness = tangent(degrees: EarthflightTuning.headUpDisplayHorizonBarThicknessDegrees / 2)
         let gapAngle = Float(horizonBarGapHalfAngleDegrees * .pi / 180)

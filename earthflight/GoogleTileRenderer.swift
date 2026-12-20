@@ -23,11 +23,6 @@ final class GoogleTileRenderer {
     }
 
     private var tiles: [UInt64: Tile] = [:]
-    #if DEBUG
-    private var waitingForHead = true
-    private var loggedFirstPreparation = false
-    private var waitingForTerrain = true
-    #endif
     private var shownTiles: Set<UInt64> = []
 
     /// The floating render frame every tile is placed in. Assign it every
@@ -46,19 +41,16 @@ final class GoogleTileRenderer {
 
     init(renderLocalFromEcef: simd_double4x4) async {
         self.renderLocalFromEcef = renderLocalFromEcef
-        let color = EarthflightTuning.hazeColor
         do {
             hazeMaterial = try await ShaderGraphMaterial(named: "/Root/Haze", from: "TerrainHaze.usda")
-            try hazeMaterial.setParameter(name: "tint", value: .color(UIColor(
-                red: color.x, green: color.y, blue: color.z, alpha: 1
-            )))
         } catch {
             fatalError("Cannot load TerrainHaze.usda: \(error)")
         }
     }
 
     /// Run after publication so new tiles join the current fade on their first frame.
-    func updateHaze(progress: Float?, worldScale: Float) {
+    /// `colour` is the haze's own, which may still be rising from black.
+    func updateHaze(progress: Float?, colour: UIColor, worldScale: Float) {
         guard progress != nil || !hazyTiles.isEmpty else { return }
         let active = progress == nil ? Set<UInt64>() : shownTiles
         for id in hazyTiles.subtracting(active) {
@@ -75,6 +67,7 @@ final class GoogleTileRenderer {
         let duration = EarthflightTuning.hazePointFadeFraction
         let spread = 1 - duration
         do {
+            try hazeMaterial.setParameter(name: "tint", value: .color(colour))
             try hazeMaterial.setParameter(name: "range", value: .float(
                 EarthflightTuning.hazeHalfDelayMeters * worldScale
             ))
@@ -105,7 +98,6 @@ final class GoogleTileRenderer {
             loadingDescendantLimit: EarthflightTuning.loadingDescendantLimit,
             maximumSimultaneousTileLoads: EarthflightTuning.maximumSimultaneousTileLoads,
             maximumCachedBytes: EarthflightTuning.maximumCachedBytes,
-            loadPriorityDistanceWeight: EarthflightTuning.tileLoadPriorityDistanceWeight,
             maximumHoldSeconds: EarthflightTuning.maximumTileSelectionHoldSeconds
         )
         CesiumBridge.startTiles(
@@ -117,33 +109,16 @@ final class GoogleTileRenderer {
     }
 
     /// Publish tiles and their credits together. A nil selection keeps both unchanged.
-    func updateTiles(
-        ecefFromHead: simd_double4x4,
-        lookAhead: SIMD3<Double>,
-        deltaTime: TimeInterval
-    ) -> String? {
-        #if DEBUG
-        if waitingForHead {
-            waitingForHead = false
-            NSLog("Startup: first tracked frame")
-        }
-        #endif
+    func updateTiles(ecefFromHead: simd_double4x4, deltaTime: TimeInterval) -> String? {
         // The head looks down -Z with +Y up. Normalising in the bridge also
         // removes giant mode's scale from both directions.
         guard let selection = CesiumBridge.updateTiles(
             cameraPosition: simd_make_double3(ecefFromHead.columns.3),
             direction: -simd_make_double3(ecefFromHead.columns.2),
             up: simd_make_double3(ecefFromHead.columns.1),
-            lookAhead: lookAhead,
             deltaTime: deltaTime
         ) else { return nil }
         show(Set(selection.lazy.map(\.uint64Value)))
-        #if DEBUG
-        if waitingForTerrain && !selection.isEmpty {
-            waitingForTerrain = false
-            NSLog("Startup: first terrain selection shown")
-        }
-        #endif
         return CesiumBridge.attribution
     }
 
@@ -164,12 +139,6 @@ final class GoogleTileRenderer {
     /// Builds a tile's entities for Cesium, which waits on
     /// `CesiumBridge.finishPreparingTile` before it may select the tile.
     private func prepare(tileIdentifier: UInt64, payloads: [CesiumPrimitivePayload]) {
-        #if DEBUG
-        if !loggedFirstPreparation {
-            loggedFirstPreparation = true
-            NSLog("Startup: preparing first terrain tile")
-        }
-        #endif
         // Cesium only receives the ID on success. Until then only session
         // shutdown can abandon this work, and the bridge settles it there.
         Task { [weak self] in

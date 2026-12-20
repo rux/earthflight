@@ -32,27 +32,51 @@ struct EarthflightTests {
         )
     }
 
-    @Test("Pushing the right stick forward pitches the craft nose down")
+    @Test("The right stick tilts the view between level and overhead, and the button glides to the other end")
     @MainActor
-    func invertedPitch() {
-        let flightState = FlightState()
-        flightState.advance(input: FlightInput(rightStick: [0, 1]), deltaTime: 0.1)
+    func viewTiltStickAndButton() {
+        let duration = EarthflightTuning.viewTiltTransitionSeconds
+        #expect(duration > 0)
+        let frameDuration = 1.0 / 90.0
+        let glideFrames = Int((duration / frameDuration).rounded(.up)) + 1
+        let viewTilt = ViewTilt()
 
-        let forwardAfterPitch = flightState.orientation.act(SIMD3<Float>(0, 0, -1))
-
-        #expect(forwardAfterPitch.y < 0)
-    }
-
-    @Test("Combined yaw and pitch do not introduce roll")
-    @MainActor
-    func combinedYawAndPitchStayLevel() {
-        let flightState = FlightState()
-        for _ in 0..<240 {
-            flightState.advance(input: FlightInput(rightStick: [0.8, 0.8]), deltaTime: 1.0 / 60.0)
+        // Pushing forward tips the view down, and it stops at straight down.
+        viewTilt.advance(stick: 1, deltaTime: 0.1)
+        #expect(viewTilt.radians > 0)
+        #expect(viewTilt.radians < ViewTilt.overheadRadians)
+        for _ in 0..<600 {
+            viewTilt.advance(stick: 1, deltaTime: frameDuration)
         }
+        #expect(viewTilt.radians == ViewTilt.overheadRadians)
 
-        let craftRight = flightState.orientation.act(SIMD3<Float>(1, 0, 0))
-        #expect(abs(craftRight.y) < 0.0001)
+        // From an end reached by hand, a press glides to the other end and
+        // arrives exactly. The stick cannot interrupt it.
+        viewTilt.toggle()
+        for _ in 0..<glideFrames {
+            viewTilt.advance(stick: 1, deltaTime: frameDuration)
+        }
+        #expect(viewTilt.radians == 0)
+
+        // Pressed again mid-glide, it turns round from where it had got to.
+        viewTilt.toggle()
+        for _ in 0..<(glideFrames / 2) {
+            viewTilt.advance(stick: 0, deltaTime: frameDuration)
+        }
+        let midway = viewTilt.radians
+        #expect(midway > 0)
+        #expect(midway < ViewTilt.overheadRadians)
+        viewTilt.toggle()
+        viewTilt.advance(stick: 0, deltaTime: frameDuration)
+        #expect(viewTilt.radians < midway)
+        for _ in 0..<glideFrames {
+            viewTilt.advance(stick: 0, deltaTime: frameDuration)
+        }
+        #expect(viewTilt.radians == 0)
+
+        // Pulling back cannot tilt the view above level.
+        viewTilt.advance(stick: -1, deltaTime: 0.1)
+        #expect(viewTilt.radians == 0)
     }
 
     @Test("Earth-root transform keeps the rendered craft at its launch pose")
@@ -60,7 +84,7 @@ struct EarthflightTests {
     func craftDeltaTransformCoherence() {
         let flightState = FlightState()
         let worldFromCraftAtLaunch = flightState.renderLocalFromCraft
-        let input = FlightInput(leftStick: [0.7, 1], rightStick: [0.4, -0.3])
+        let input = FlightInput(leftStick: [0.7, 1], yaw: 0.4)
 
         for _ in 0..<60 {
             flightState.advance(input: input, deltaTime: 1.0 / 60.0)
@@ -78,22 +102,19 @@ struct EarthflightTests {
         #expect(matrixDistance(restoredRenderLocalFromCraft, flightState.renderLocalFromCraft) < 1e-8)
     }
 
-    @Test("View reset restores the starting orientation")
+    @Test("Facing north restores the starting heading")
     @MainActor
-    func viewReset() {
+    func facingNorth() {
         let flightState = FlightState()
-        flightState.advance(input: FlightInput(rightStick: [0.3, -0.2]), deltaTime: 0.1)
-        flightState.advance(input: FlightInput(roll: 1), deltaTime: 0.1)
+        flightState.advance(input: FlightInput(yaw: 0.3), deltaTime: 0.1)
+        #expect(flightState.orientation.act(SIMD3<Double>(0, 0, -1)).x != 0)
 
-        flightState.resetView()
+        flightState.faceNorth()
 
-        let forward = flightState.orientation.act(SIMD3<Float>(0, 0, -1))
-        let right = flightState.orientation.act(SIMD3<Float>(1, 0, 0))
-        let up = flightState.orientation.act(SIMD3<Float>(0, 1, 0))
-
-        #expect(simd_length(forward - SIMD3<Float>(0, 0, -1)) < 0.0001)
-        #expect(simd_length(right - SIMD3<Float>(1, 0, 0)) < 0.0001)
-        #expect(simd_length(up - SIMD3<Float>(0, 1, 0)) < 0.0001)
+        let forward = flightState.orientation.act(SIMD3<Double>(0, 0, -1))
+        let right = flightState.orientation.act(SIMD3<Double>(1, 0, 0))
+        #expect(simd_length(forward - SIMD3<Double>(0, 0, -1)) < 0.0001)
+        #expect(simd_length(right - SIMD3<Double>(1, 0, 0)) < 0.0001)
     }
 
     @Test("A vanished controller stops the craft without moving or turning it")
@@ -102,9 +123,8 @@ struct EarthflightTests {
         let flightState = FlightState()
         let input = FlightInput(
             leftStick: [0.7, 1],
-            rightStick: [0.4, -0.3],
+            yaw: 0.4,
             vertical: 1,
-            roll: 1,
             isBoosting: true,
             isVerticalBoosting: true
         )
@@ -126,12 +146,8 @@ struct EarthflightTests {
             #expect(simd_distance(flightState.craftEcefPosition, positionAtDisconnect) < 1e-4)
         }
 
-        let forward = flightState.orientation.act(SIMD3<Float>(0, 0, -1))
-        let right = flightState.orientation.act(SIMD3<Float>(1, 0, 0))
-        let up = flightState.orientation.act(SIMD3<Float>(0, 1, 0))
-        #expect(simd_length(forward - orientationAtDisconnect.act(SIMD3<Float>(0, 0, -1))) < 0.0001)
-        #expect(simd_length(right - orientationAtDisconnect.act(SIMD3<Float>(1, 0, 0))) < 0.0001)
-        #expect(simd_length(up - orientationAtDisconnect.act(SIMD3<Float>(0, 1, 0))) < 0.0001)
+        let forward = flightState.orientation.act(SIMD3<Double>(0, 0, -1))
+        #expect(simd_length(forward - orientationAtDisconnect.act(SIMD3<Double>(0, 0, -1))) < 0.0001)
 
         // A controller that comes back at rest does not revive the old fades.
         for _ in 0..<frameCount {
@@ -149,8 +165,8 @@ struct EarthflightTests {
         let latitudeAtRest = flightState.cartographic.latitudeDegrees
         let heightAtRest = flightState.ellipsoidHeightMeters
 
-        // Yaw, pitch and roll must still work while the craft holds its position.
-        let steering = FlightInput(rightStick: [0.6, -0.4], roll: 1, isBoosting: true)
+        // Yaw must still work while the craft holds its position.
+        let steering = FlightInput(yaw: 0.6, isBoosting: true)
         for _ in 0..<600 {
             flightState.advance(input: steering, deltaTime: 1.0 / 90.0)
             // Exact, not near: a zero displacement skips the ECEF ->
@@ -160,7 +176,7 @@ struct EarthflightTests {
             #expect(flightState.cartographic.latitudeDegrees == latitudeAtRest)
             #expect(flightState.ellipsoidHeightMeters == heightAtRest)
         }
-        #expect(flightState.orientation.act(SIMD3<Float>(0, 0, -1)).x != 0)
+        #expect(flightState.orientation.act(SIMD3<Double>(0, 0, -1)).x != 0)
 
         // A released stick decays to exactly zero, so the tail must settle rather
         // than creep, and deliberate input must still move the craft afterwards.
@@ -176,7 +192,7 @@ struct EarthflightTests {
         }
     }
 
-    @Test("Released yaw and pitch coast briefly, then stop, and a view reset cancels the coast")
+    @Test("Released yaw coasts briefly, then stops, and facing north cancels the coast")
     @MainActor
     func steeringReleaseDecay() {
         let duration = EarthflightTuning.steeringReleaseDurationSeconds
@@ -184,34 +200,27 @@ struct EarthflightTests {
         let frameDuration = 1.0 / 90.0
         let tailFrames = Int((Double(duration) / frameDuration).rounded(.up)) + 1
 
-        // Read heading and pitch back out of the craft basis rather than compare
+        // Read the heading back out of the craft basis rather than compare
         // forward vectors with acos, which loses all precision next to zero angle.
-        func heading(_ flightState: FlightState) -> Float {
-            let forward = flightState.orientation.act(SIMD3<Float>(0, 0, -1))
+        func heading(_ flightState: FlightState) -> Double {
+            let forward = flightState.orientation.act(SIMD3<Double>(0, 0, -1))
             return atan2(forward.x, -forward.z)
         }
-        func pitch(_ flightState: FlightState) -> Float {
-            asin(min(1, max(-1, flightState.orientation.act(SIMD3<Float>(0, 0, -1)).y)))
-        }
 
-        let held = FlightInput(rightStick: [1, 0.5])
+        let held = FlightInput(yaw: 1)
         let released = FlightInput()
         let flightState = FlightState()
         for _ in 0..<30 {
             flightState.advance(input: held, deltaTime: frameDuration)
         }
         let headingBeforeLastHeldFrame = heading(flightState)
-        let pitchBeforeLastHeldFrame = pitch(flightState)
         flightState.advance(input: held, deltaTime: frameDuration)
         let headingPerHeldFrame = heading(flightState) - headingBeforeLastHeldFrame
-        let pitchPerHeldFrame = pitch(flightState) - pitchBeforeLastHeldFrame
         #expect(headingPerHeldFrame != 0)
-        #expect(pitchPerHeldFrame != 0)
 
         // Releasing coasts rather than stopping dead, and the first coasting frame
         // is already turning less than the held stick was.
         let headingAtRelease = heading(flightState)
-        let pitchAtRelease = pitch(flightState)
         flightState.advance(input: released, deltaTime: frameDuration)
         let firstCoastFrame = heading(flightState) - headingAtRelease
         #expect(firstCoastFrame / headingPerHeldFrame > 0)
@@ -223,31 +232,26 @@ struct EarthflightTests {
             flightState.advance(input: released, deltaTime: frameDuration)
         }
         let headingCoast = heading(flightState) - headingAtRelease
-        let pitchCoast = pitch(flightState) - pitchAtRelease
         #expect(abs(headingCoast) > abs(headingPerHeldFrame))
-        #expect(abs(headingCoast) < abs(headingPerHeldFrame) * Float(tailFrames) * 0.6)
-        #expect(abs(pitchCoast) > 0)
-        #expect(abs(pitchCoast) < abs(pitchPerHeldFrame) * Float(tailFrames) * 0.6)
+        #expect(abs(headingCoast) < abs(headingPerHeldFrame) * Double(tailFrames) * 0.6)
 
         // And then it is over: the tail reaches exactly zero rather than trailing off.
         let settledHeading = heading(flightState)
-        let settledPitch = pitch(flightState)
         for _ in 0..<120 {
             flightState.advance(input: released, deltaTime: frameDuration)
             #expect(heading(flightState) == settledHeading)
-            #expect(pitch(flightState) == settledPitch)
         }
 
-        // A right-stick click levels the craft, so the tail must not turn it back.
+        // A right-stick click faces north, so the tail must not turn the craft
+        // back off it.
         let resetting = FlightState()
         for _ in 0..<30 {
             resetting.advance(input: held, deltaTime: frameDuration)
         }
-        resetting.resetView()
+        resetting.faceNorth()
         for _ in 0..<tailFrames {
             resetting.advance(input: released, deltaTime: frameDuration)
             #expect(heading(resetting) == 0)
-            #expect(pitch(resetting) == 0)
         }
     }
 
@@ -475,12 +479,6 @@ struct EarthflightTests {
 
         #expect(ascendedHeight > verticalStartHeight)
         #expect(verticalFlight.ellipsoidHeightMeters < ascendedHeight)
-
-        let pitchedFlight = FlightState()
-        pitchedFlight.advance(input: FlightInput(rightStick: [0, -0.8]), deltaTime: 0.1)
-        let pitchedStartHeight = pitchedFlight.ellipsoidHeightMeters
-        pitchedFlight.advance(input: FlightInput(leftStick: [0, 1]), deltaTime: 0.1)
-        #expect(pitchedFlight.ellipsoidHeightMeters > pitchedStartHeight)
     }
 
     @Test("Tile textures upload as sRGB through the first-frame-safe CGImage path")
@@ -580,15 +578,14 @@ struct EarthflightTests {
         #expect(abs(egm96 - 17.16) < 0.1)
     }
 
-    @Test("Atomic jump drops the movement fade and resets orientation and render origin")
+    @Test("Atomic jump drops the movement fade, faces north and resets the render origin")
     @MainActor
     func atomicJumpStateInvariants() {
         let flightState = FlightState()
         let held = FlightInput(
             leftStick: [0.6, 0.8],
-            rightStick: [0.45, -0.3],
+            yaw: 0.45,
             vertical: 1,
-            roll: 1,
             isBoosting: true
         )
         flightState.advance(input: held, deltaTime: 0.2)
@@ -617,12 +614,8 @@ struct EarthflightTests {
                     EarthflightTuning.jumpHeightAboveGroundMeters
             ) < 1e-5
         )
-        let forward = flightState.orientation.act(SIMD3<Float>(0, 0, -1))
-        let right = flightState.orientation.act(SIMD3<Float>(1, 0, 0))
-        let up = flightState.orientation.act(SIMD3<Float>(0, 1, 0))
-        #expect(simd_length(forward - SIMD3<Float>(0, 0, -1)) < 0.0001)
-        #expect(simd_length(right - SIMD3<Float>(1, 0, 0)) < 0.0001)
-        #expect(simd_length(up - SIMD3<Float>(0, 1, 0)) < 0.0001)
+        let forward = flightState.orientation.act(SIMD3<Double>(0, 0, -1))
+        #expect(simd_length(forward - SIMD3<Double>(0, 0, -1)) < 0.0001)
         #expect(simd_length(flightState.renderLocalPosition) < 0.001)
 
         let worldFromCraftAtLaunch = matrix_identity_double4x4
@@ -750,21 +743,24 @@ struct EarthflightTests {
         )
     }
 
-    @Test("A pitched-over full stick climbs fast but cannot fly out of the world")
+    @Test("A boosted climb is fast but cannot fly out of the world")
     @MainActor
-    func pitchedClimbStaysBounded() {
-        // Nose down on full reverse stick is the reported input. The backward
-        // axis then has a sine-of-eighty-degrees component along local up, so the
-        // altitude-scaled horizontal speed becomes climb rate and height feeds its
-        // own growth: it multiplies e-fold every 0.56 seconds, or every 0.14 with
-        // boost. Ten seconds of it used to reach fifty million kilometres.
+    func boostedClimbStaysBounded() {
+        // Climb speed scales with height, so height feeds its own growth: with
+        // boost it multiplies e-fold every 0.14 seconds, and without a ceiling
+        // thirty seconds of it would leave the solar system.
         let flightState = FlightState()
-        for _ in 0..<120 {
-            flightState.advance(input: FlightInput(rightStick: [0, 1]), deltaTime: 1.0 / 60)
-        }
         for _ in 0..<(60 * 30) {
             flightState.advance(
-                input: FlightInput(leftStick: [0, -1], isBoosting: true),
+                input: FlightInput(vertical: 1, isBoosting: true),
+                deltaTime: 1.0 / 60
+            )
+        }
+        // Full boosted stick up there covers tens of thousands of kilometres a
+        // frame, and must still land on a real place.
+        for _ in 0..<60 {
+            flightState.advance(
+                input: FlightInput(leftStick: [0, 1], isBoosting: true),
                 deltaTime: 1.0 / 60
             )
         }
@@ -780,11 +776,11 @@ struct EarthflightTests {
                 EarthflightTuning.maximumEllipsoidHeightMeters + 1
         )
 
-        // The step count is what buried the frame rate, and it is the invariant
-        // worth pinning: a flat tangent limit let it grow with altitude, so it
-        // reached 899,106 in one frame. Scaling the limit with the craft's radius
-        // holds it flat at every altitude, even for a boosted stick on the
-        // slowest frame `advance` will accept.
+        // The step count is what would bury the frame rate, and it is the
+        // invariant worth pinning: a flat tangent limit lets it grow with
+        // altitude. Scaling the limit with the craft's radius holds it flat at
+        // every altitude, even for a boosted stick on the slowest frame
+        // `advance` will accept.
         for height in [
             0.0,
             1_000,
@@ -908,17 +904,40 @@ struct EarthflightTests {
     @Test("Sky orientation tracks current geodetic up, and stars stay anchored under it, across render frames 50 km apart")
     @MainActor
     func skyOrientationTracksGeodeticUpAcrossRenderFrames() {
+        // Geodetic up at a place, measured rather than computed: the direction
+        // from the point on the ellipsoid to the point the same height above it.
+        func geodeticUp(_ cartographic: CesiumCartographic) -> SIMD3<Float> {
+            let ground = CesiumBridge.ecefPosition(
+                longitudeDegrees: cartographic.longitudeDegrees,
+                latitudeDegrees: cartographic.latitudeDegrees,
+                ellipsoidHeightMeters: 0
+            )
+            let above = CesiumBridge.ecefPosition(
+                longitudeDegrees: cartographic.longitudeDegrees,
+                latitudeDegrees: cartographic.latitudeDegrees,
+                ellipsoidHeightMeters: 1_000
+            )
+            return SIMD3<Float>(simd_normalize(above - ground))
+        }
+        func inEcef(_ renderLocal: SIMD3<Float>, _ frame: TangentFrame) -> SIMD3<Float> {
+            simd_make_float3(simd_float4x4(frame.ecefFromLocal) * SIMD4<Float>(renderLocal, 0))
+        }
+
         // Same craft, same instant, two different render origins: one at the
         // craft itself, as just after a rebase, and one about 50 km away, as
         // just before the next rebase fires. The render-local frame's own axes
         // differ between the two, but the craft's true geodetic up does not,
         // and neither should the sky's zenith axis or an Earth-anchored star.
-        let craftEcef = CesiumBridge.ecefPosition(
+        let craft = CesiumCartographic(
             longitudeDegrees: -0.1278,
             latitudeDegrees: 51.5074,
             ellipsoidHeightMeters: 5_000
         )
-        let craftTangent = TangentFrame(originEcef: craftEcef)
+        let craftEcef = CesiumBridge.ecefPosition(
+            longitudeDegrees: craft.longitudeDegrees,
+            latitudeDegrees: craft.latitudeDegrees,
+            ellipsoidHeightMeters: craft.ellipsoidHeightMeters
+        )
         let farOriginEcef = CesiumBridge.ecefPosition(
             longitudeDegrees: -0.1278,
             latitudeDegrees: 51.0,
@@ -930,115 +949,66 @@ struct EarthflightTests {
             TangentFrame(originEcef: craftEcef),
             TangentFrame(originEcef: farOriginEcef)
         ]
-
-        let expectedUpInEcef = SIMD3<Float>(
-            Float(craftTangent.ecefFromLocal.columns.1.x),
-            Float(craftTangent.ecefFromLocal.columns.1.y),
-            Float(craftTangent.ecefFromLocal.columns.1.z)
-        )
-        let starDirection = simd_normalize(SIMD3<Float>(0.3, 0.6, -0.74))
-
-        let skyZenithsInEcef = frames.map { frame -> SIMD3<Float> in
-            let renderLocalFromCraftTangent = frame.localFromEcef * craftTangent.ecefFromLocal
-            let skyOrientation = simd_quatf(rotationOf: renderLocalFromCraftTangent)
-            let ecefFromRenderLocal = simd_float4x4(frame.ecefFromLocal)
-            let zenithInRenderLocal = skyOrientation.act(SIMD3<Float>(0, 1, 0))
-            let inEcef = ecefFromRenderLocal * SIMD4<Float>(zenithInRenderLocal, 0)
-            return SIMD3(inEcef.x, inEcef.y, inEcef.z)
+        let skyOrientations = frames.map {
+            SkyDome.orientation(renderLocalFromEcef: $0.localFromEcef, cartographic: craft)
         }
-        #expect(simd_length(skyZenithsInEcef[0] - expectedUpInEcef) < 1e-5)
+
+        let skyZenithsInEcef = zip(frames, skyOrientations).map { frame, skyOrientation in
+            inEcef(skyOrientation.act(SIMD3<Float>(0, 1, 0)), frame)
+        }
+        #expect(simd_length(skyZenithsInEcef[0] - geodeticUp(craft)) < 1e-5)
         #expect(simd_length(skyZenithsInEcef[0] - skyZenithsInEcef[1]) < 1e-5)
 
         // The same composition `StarField.update` performs: cancel the render
-        // frame's rotation to reach ECEF, then cancel the sky parent's own new
+        // frame's rotation to reach ECEF, then cancel the sky parent's own
         // rotation to current geodetic up, or the star would be carried by it
         // a second time on top of the render frame's rotation.
-        let starDirectionsInEcef = frames.map { frame -> SIMD3<Float> in
-            let renderLocalFromCraftTangent = frame.localFromEcef * craftTangent.ecefFromLocal
-            let skyOrientation = simd_quatf(rotationOf: renderLocalFromCraftTangent)
+        let starDirection = simd_normalize(SIMD3<Float>(0.3, 0.6, -0.74))
+        let starDirectionsInEcef = zip(frames, skyOrientations).map { frame, skyOrientation in
             let starOrientation = skyOrientation.inverse * StarField.earthAnchoredOrientation(
                 renderLocalFromEcef: frame.localFromEcef
             )
-            let ecefFromRenderLocal = simd_float4x4(frame.ecefFromLocal)
-            let starInRenderLocal = skyOrientation.act(starOrientation.act(starDirection))
-            let inEcef = ecefFromRenderLocal * SIMD4<Float>(starInRenderLocal, 0)
-            return SIMD3(inEcef.x, inEcef.y, inEcef.z)
+            return inEcef(skyOrientation.act(starOrientation.act(starDirection)), frame)
         }
         #expect(simd_length(starDirectionsInEcef[0] - starDirection) < 1e-5)
         #expect(simd_length(starDirectionsInEcef[0] - starDirectionsInEcef[1]) < 1e-5)
+
+        // At the flight ceiling the render frame is Cesium's tangent frame at
+        // the craft, whose own up is the ellipsoid normal evaluated out there
+        // rather than on the ground below: about 0.19 degrees out at this
+        // latitude. The sky must not inherit that.
+        let ceiling = CesiumCartographic(
+            longitudeDegrees: craft.longitudeDegrees,
+            latitudeDegrees: craft.latitudeDegrees,
+            ellipsoidHeightMeters: EarthflightTuning.maximumEllipsoidHeightMeters
+        )
+        let ceilingFrame = TangentFrame(originEcef: CesiumBridge.ecefPosition(
+            longitudeDegrees: ceiling.longitudeDegrees,
+            latitudeDegrees: ceiling.latitudeDegrees,
+            ellipsoidHeightMeters: ceiling.ellipsoidHeightMeters
+        ))
+        let ceilingZenith = inEcef(
+            SkyDome.orientation(renderLocalFromEcef: ceilingFrame.localFromEcef, cartographic: ceiling)
+                .act(SIMD3<Float>(0, 1, 0)),
+            ceilingFrame
+        )
+        #expect(simd_length(inEcef(SIMD3<Float>(0, 1, 0), ceilingFrame) - geodeticUp(ceiling)) > 1e-3)
+        #expect(simd_length(ceilingZenith - geodeticUp(ceiling)) < 1e-5)
     }
 
-    @Test("The head-up display marks the nose and keeps its bar on the horizon")
+    @Test("The head-up display's gap fits its ring, and its marks sit as far away as the ground they cover")
     @MainActor
-    func headUpDisplayHorizon() {
-        let nose = SIMD3<Float>(0, 0, -1)
-        let barCentre = { (state: FlightState) -> SIMD3<Float> in
-            HeadUpDisplay.horizonOrientation(craftOrientation: state.orientation).act(nose)
-        }
-        let barRight = { (state: FlightState) -> SIMD3<Float> in
-            HeadUpDisplay.horizonOrientation(craftOrientation: state.orientation)
-                .act(SIMD3<Float>(1, 0, 0))
-        }
-
-        // Level: the gap sits on the nose, so the ring is inside it, and the bar
-        // is horizontal. This is the launch picture the owner asked for.
-        let level = FlightState()
-        #expect(simd_length(barCentre(level) - nose) < 1e-6)
-        #expect(simd_length(barRight(level) - SIMD3<Float>(1, 0, 0)) < 1e-6)
-
+    func headUpDisplayGapAndGroundDistance() {
         // The gap is derived from the ring, so it always fits it.
         #expect(
             HeadUpDisplay.horizonBarGapHalfAngleDegrees >
                 EarthflightTuning.headUpDisplayCircleDiameterDegrees / 2
         )
 
-        // Nose down: the horizon rises above the nose, and the bar stays exactly
-        // perpendicular to geodetic up, which is what "on the horizon" means.
-        let pitched = FlightState()
-        for _ in 0..<10 {
-            pitched.advance(input: FlightInput(rightStick: [0, 1]), deltaTime: 0.1)
-        }
-        let geodeticUpInCraft = pitched.orientation.inverse.act(SIMD3<Float>(0, 1, 0))
-        #expect(barCentre(pitched).y > 0.1)
-        #expect(abs(simd_dot(barCentre(pitched), geodeticUpInCraft)) < 1e-6)
-        #expect(abs(simd_dot(barRight(pitched), geodeticUpInCraft)) < 1e-6)
-
-        // Yaw moves the whole world, not the horizon within the view, so heading
-        // must drop out of the bar entirely.
-        let yawed = FlightState()
-        for _ in 0..<10 {
-            yawed.advance(input: FlightInput(rightStick: [1, 0]), deltaTime: 0.1)
-        }
-        #expect(simd_length(barCentre(yawed) - nose) < 1e-6)
-        #expect(simd_length(barRight(yawed) - SIMD3<Float>(1, 0, 0)) < 1e-6)
-
-        // Roll banks the bar by exactly the roll angle while leaving the gap on
-        // the nose, so the ring stays put and only the bar turns.
-        let rolled = FlightState()
-        for _ in 0..<10 {
-            rolled.advance(input: FlightInput(roll: 1), deltaTime: 0.1)
-        }
-        let rollAngle = EarthflightTuning.rollRateRadiansPerSecond * 1.0
-        #expect(simd_length(barCentre(rolled) - nose) < 1e-6)
-        #expect(
-            simd_length(barRight(rolled) - SIMD3<Float>(cos(rollAngle), sin(rollAngle), 0)) < 1e-6
-        )
-
-        // At the pitch clamp the projection that builds the bar is at its worst
-        // conditioned, and it still has to produce an orthonormal frame.
-        let clamped = FlightState()
-        for _ in 0..<100 {
-            clamped.advance(input: FlightInput(rightStick: [0, 1]), deltaTime: 0.1)
-        }
-        let clampedBar = HeadUpDisplay.horizonOrientation(craftOrientation: clamped.orientation)
-        let axes = [clampedBar.act(SIMD3<Float>(1, 0, 0)), clampedBar.act(SIMD3<Float>(0, 1, 0))]
-        #expect(axes.allSatisfy { abs(simd_length($0) - 1) < 1e-5 })
-        #expect(abs(simd_dot(axes[0], axes[1])) < 1e-5)
-
-        // Each mark is drawn as far away as the ground it covers. Straight down
-        // that is the height; level, or anywhere above the horizon, it is the
-        // horizon, and the two meet where the nose grazes it, so the ring
-        // never jumps in depth as the nose comes up.
+        // The marks are drawn as far away as the ground they cover. Straight
+        // down that is the height; level, or anywhere above the horizon, it is
+        // the horizon, and the two meet where the view grazes it, so the marks
+        // never jump in depth as the view comes up.
         let height = 1_000.0
         let earthRadius = SkyAtmosphere.earthRadiusMeters
         let horizon = (height * (2 * earthRadius + height)).squareRoot()
@@ -1109,13 +1079,13 @@ struct EarthflightTests {
         #expect(giantMode.sizeMultiplier ==
             exp2(Double(EarthflightTuning.maximumGiantDoublings)))
 
-        // Fly first, so the render frame and the craft attitude are both well
+        // Fly first, so the render frame and the craft heading are both well
         // away from the launch values the scale is composed against.
         let flightState = FlightState()
         let worldFromCraftAtLaunch = flightState.renderLocalFromCraft
         for _ in 0..<60 {
             flightState.advance(
-                input: FlightInput(leftStick: [0.6, 1], rightStick: [0.3, -0.2]),
+                input: FlightInput(leftStick: [0.6, 1], yaw: 0.3),
                 deltaTime: 1.0 / 60.0
             )
         }

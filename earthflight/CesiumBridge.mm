@@ -830,7 +830,6 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
     options.loadingDescendantLimit = settings.loadingDescendantLimit;
     options.maximumSimultaneousTileLoads = settings.maximumSimultaneousTileLoads;
     options.maximumCachedBytes = settings.maximumCachedBytes;
-    options.loadPriorityDistanceWeight = settings.loadPriorityDistanceWeight;
     // Only what is selected is loaded: no ancestors or siblings ahead of need.
     options.preloadAncestors = false;
     options.preloadSiblings = false;
@@ -854,7 +853,6 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
 + (nullable NSArray<NSNumber *> *)updateTilesWithCameraPosition:(simd_double3)ecefPosition
                                                       direction:(simd_double3)ecefDirection
                                                              up:(simd_double3)ecefUp
-                                                      lookAhead:(simd_double3)ecefLookAhead
                                                       deltaTime:(double)deltaTime {
     sharedAsyncSystem().dispatchMainThreadTasks();
     if (!session) return nil;
@@ -874,7 +872,6 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
         session->viewportSize,
         session->horizontalFieldOfViewRadians,
         session->verticalFieldOfViewRadians);
-    session->tileset->getOptions().loadPriorityLookAhead = glmVectorFromSimd(ecefLookAhead);
     const ViewUpdateResult& result = session->tileset->updateViewGroup(
         session->tileset->getDefaultViewGroup(),
         {view},

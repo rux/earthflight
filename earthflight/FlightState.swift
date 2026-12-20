@@ -3,15 +3,13 @@ import simd
 
 /// One frame of controller input, already in flight terms, with dead zones
 /// applied.
-struct FlightInput {
+struct FlightInput: Equatable {
     /// x strafes right; y moves forward.
     var leftStick = SIMD2<Float>.zero
-    /// x yaws right; y is the stick pushed forward, which pitches the nose down.
-    var rightStick = SIMD2<Float>.zero
+    /// +1 turns right and -1 turns left.
+    var yaw: Float = 0
     /// +1 climbs and -1 descends, along local up.
     var vertical: Float = 0
-    /// +1 rolls right and -1 rolls left.
-    var roll: Float = 0
     var isBoosting = false
     var isVerticalBoosting = false
 }
@@ -60,33 +58,16 @@ private struct ReleaseDecay {
     }
 }
 
-private struct StickRelease {
-    private var x: ReleaseDecay
-    private var y: ReleaseDecay
-
-    init(durationSeconds: Float) {
-        x = ReleaseDecay(durationSeconds: durationSeconds)
-        y = ReleaseDecay(durationSeconds: durationSeconds)
-    }
-
-    mutating func adjusted(_ input: SIMD2<Float>, deltaTime: Float) -> SIMD2<Float> {
-        SIMD2(x.adjusted(input.x, deltaTime: deltaTime), y.adjusted(input.y, deltaTime: deltaTime))
-    }
-
-    mutating func reset() {
-        x.reset()
-        y.reset()
-    }
-}
-
-/// The craft: where it is, which way it points, and the render frame around it.
+/// The craft: where it is, which way it faces, and the render frame around it.
+/// It is always level: it has a heading, and no pitch or roll.
 @MainActor
 final class FlightState {
     // A horizontal step must stay small as an angle at the Earth's centre, not
     // as a length, so the limit scales with geocentric radius: 10 km at the
-    // surface, 1.6 milliradians anywhere. A flat 10 km limit let the step count
-    // grow with altitude while speed grew with altitude too, and a pitched
-    // climb once needed 899,106 Cesium conversions in a single frame.
+    // surface, 1.6 milliradians anywhere. A flat 10 km limit lets the step
+    // count grow with altitude while speed grows with altitude too: a boosted
+    // frame at the flight ceiling would take about 28,000 steps, against the
+    // 450 it takes with this one.
     nonisolated private static let maximumSpatialIntegrationAngleRadians = 10_000.0 / 6_371_000.0
 
     /// Steps the horizontal integration takes for one frame's movement.
@@ -126,27 +107,26 @@ final class FlightState {
     /// of ground underneath changes speed gradually.
     private var speedReferenceGroundEllipsoidHeightMeters: Double
 
-    // Held as separate angles, and the attitude built from them, so that
-    // heading and pitch can never create roll. Double, because carrying the
+    // Positive turns left, about local up. Double, because carrying the
     // heading along each move adds changes too small for a Float.
     private var headingRadians = 0.0
-    private var pitchRadians = 0.0
-    private var rollRadians = 0.0
 
-    private var movementRelease = StickRelease(
+    private var strafeRelease = ReleaseDecay(
+        durationSeconds: EarthflightTuning.movementReleaseDurationSeconds
+    )
+    private var forwardRelease = ReleaseDecay(
         durationSeconds: EarthflightTuning.movementReleaseDurationSeconds
     )
     private var verticalRelease = ReleaseDecay(
         durationSeconds: EarthflightTuning.movementReleaseDurationSeconds
     )
-    private var steeringRelease = StickRelease(
+    private var yawRelease = ReleaseDecay(
         durationSeconds: EarthflightTuning.steeringReleaseDurationSeconds
     )
 
     /// The launch pose over London. The render origin starts 1.5 m below the
-    /// craft. That puts the
-    /// craft, the wearer's eye point, at standing head height above the
-    /// immersive space's floor origin.
+    /// craft, which puts the craft, the wearer's eye point, at standing head
+    /// height above the immersive space's floor origin.
     convenience init(bearingDegrees: Double = 0) {
         self.init(
             longitudeDegrees: EarthflightTuning.launchLongitudeDegrees,
@@ -158,7 +138,7 @@ final class FlightState {
         headingRadians = Self.wrapped(-bearingDegrees * .pi / 180)
     }
 
-    /// A level craft facing north. The render origin is at the craft unless a
+    /// A craft facing north. The render origin is at the craft unless a
     /// separate height is given.
     init(
         longitudeDegrees: Double,
@@ -212,53 +192,22 @@ final class FlightState {
         simd_make_double3(renderLocalFromEcef * SIMD4<Double>(craftEcefPosition, 1))
     }
 
-    /// Craft-local -> local-horizontal attitude, from heading, then pitch, then
-    /// roll. With roll at zero the right axis has no local-up component, even
-    /// while yawing and pitching together.
-    var orientation: simd_quatf {
-        let headingCosine = cos(headingRadians)
-        let headingSine = sin(headingRadians)
-        let pitchCosine = cos(pitchRadians)
-        let pitchSine = sin(pitchRadians)
-
-        let levelRight = SIMD3<Double>(headingCosine, 0, -headingSine)
-        let levelUp = SIMD3<Double>(
-            headingSine * pitchSine,
-            pitchCosine,
-            headingCosine * pitchSine
-        )
-        let backward = SIMD3<Double>(
-            headingSine * pitchCosine,
-            -pitchSine,
-            headingCosine * pitchCosine
-        )
-
-        let rollCosine = cos(rollRadians)
-        let rollSine = sin(rollRadians)
-        let right = levelRight * rollCosine + levelUp * rollSine
-        let up = -levelRight * rollSine + levelUp * rollCosine
-        return simd_quatf(simd_float3x3(columns: (
-            SIMD3<Float>(right),
-            SIMD3<Float>(up),
-            SIMD3<Float>(backward)
-        )))
+    /// Craft-local -> local-horizontal: the heading about local up, and nothing
+    /// else. The craft's right, up and nose are +X, +Y and -Z.
+    var orientation: simd_quatd {
+        simd_quatd(angle: headingRadians, axis: [0, 1, 0])
     }
 
-    var renderLocalFromCraft: simd_double4x4 { presentation.craft }
-
-    /// One pose for the Earth, sky and HUD, sampled after flight and rebasing.
-    var presentation: (craft: simd_double4x4, tangent: simd_double4x4, attitude: simd_quatf) {
-        let tangent = renderLocalFromCraftTangent
-        let attitude = orientation
-        // Craft-local -> current tangent frame applies the attitude; tangent ->
-        // ECEF -> render-local then applies the Earth's curvature, once.
-        return (tangent * simd_double4x4(simd_float4x4(attitude)), tangent, attitude)
+    /// Craft-local -> render-local. The heading turns the craft within its own
+    /// tangent frame; that frame's pose then applies the Earth's curvature.
+    var renderLocalFromCraft: simd_double4x4 {
+        renderLocalFromCraftTangent * simd_double4x4(orientation)
     }
 
-    /// Render-local orientation of the craft's current tangent frame, with no
-    /// attitude. The render frame's own axes match geodetic up only where the
-    /// render origin was last set; 50 km away they are about 0.45 degrees out.
-    /// Anything that wants up *here*, such as the sky's zenith, needs this.
+    /// Render-local pose of the tangent frame at the craft, with no heading.
+    /// The render frame's own axes match geodetic up only where the render
+    /// origin was last set; 50 km away they are about 0.45 degrees out, so
+    /// level at the craft comes from here.
     var renderLocalFromCraftTangent: simd_double4x4 {
         renderLocalFromEcef * CesiumBridge.ecefFromLocalHorizontal(origin: craftEcefPosition)
     }
@@ -282,18 +231,16 @@ final class FlightState {
 
     // MARK: - Moving the craft
 
-    /// A right-stick click: level and facing north, wherever the craft is.
-    func resetView() {
+    /// A right-stick click: facing north, wherever the craft is.
+    func faceNorth() {
         headingRadians = 0
-        pitchRadians = 0
-        rollRadians = 0
-        // A steering fade still running would turn the craft straight back off
-        // level. Movement and its fade are left alone.
-        steeringRelease.reset()
+        // A turn still fading out would carry the craft straight back off
+        // north. Movement and its fade are left alone.
+        yawRelease.reset()
     }
 
-    /// Moves the craft and its render frame to a new place in one step, level
-    /// and facing north.
+    /// Moves the craft and its render frame to a new place in one step, facing
+    /// north.
     func jump(
         longitudeDegrees: Double,
         latitudeDegrees: Double,
@@ -310,9 +257,10 @@ final class FlightState {
         // speed curve was following at the old place.
         measuredGroundEllipsoidHeightMeters = groundEllipsoidHeightMeters
         speedReferenceGroundEllipsoidHeightMeters = groundEllipsoidHeightMeters
-        movementRelease.reset()
+        strafeRelease.reset()
+        forwardRelease.reset()
         verticalRelease.reset()
-        resetView()
+        faceNorth()
     }
 
     /// Takes one measurement of the ground straight below the craft, unless it
@@ -342,26 +290,22 @@ final class FlightState {
     /// release, so nothing it last reported may keep fading out.
     func advance(input: FlightInput?, deltaTime: TimeInterval) {
         guard let input else {
-            movementRelease.reset()
+            strafeRelease.reset()
+            forwardRelease.reset()
             verticalRelease.reset()
-            steeringRelease.reset()
+            yawRelease.reset()
             return
         }
         let dt = Float(min(deltaTime, 0.1))
-        let movementStick = movementRelease.adjusted(input.leftStick, deltaTime: dt)
+        let strafe = strafeRelease.adjusted(input.leftStick.x, deltaTime: dt)
+        let forward = forwardRelease.adjusted(input.leftStick.y, deltaTime: dt)
         let vertical = verticalRelease.adjusted(input.vertical, deltaTime: dt)
-        // What fades on the right stick is the turn rate, so the craft eases
-        // out of a turn.
-        let steeringStick = steeringRelease.adjusted(input.rightStick, deltaTime: dt)
+        // What fades is the turn rate, so the craft eases out of a turn.
+        let yaw = yawRelease.adjusted(input.yaw, deltaTime: dt)
 
-        headingRadians -= Double(steeringStick.x * EarthflightTuning.yawRateRadiansPerSecond * dt)
-        // Positive stick y is pushed forward, which pitches the nose down.
-        pitchRadians -= Double(steeringStick.y * EarthflightTuning.pitchRateRadiansPerSecond * dt)
-        rollRadians -= Double(input.roll * EarthflightTuning.rollRateRadiansPerSecond * dt)
-        headingRadians = Self.wrapped(headingRadians)
-        rollRadians = Self.wrapped(rollRadians)
-        let maximumPitch = Double(EarthflightTuning.maximumPitchFromHorizonDegrees) * .pi / 180
-        pitchRadians = min(max(pitchRadians, -maximumPitch), maximumPitch)
+        headingRadians = Self.wrapped(
+            headingRadians - Double(yaw * EarthflightTuning.yawRateRadiansPerSecond * dt)
+        )
 
         // An exponential approach, so the speed curve's ground never overshoots
         // and a new measurement is felt as a gradual change.
@@ -375,22 +319,22 @@ final class FlightState {
         let verticalSpeed = EarthflightTuning.minimumVerticalSpeedMetersPerSecond + heightSpeed
 
         let boost = input.isBoosting ? EarthflightTuning.boostMultiplier : 1
-        // The stick moves the craft along its own axes, pitch included.
-        let attitudeMovement = SIMD3<Double>(
-            orientation.act(SIMD3<Float>(movementStick.x, 0, -movementStick.y))
-        ) * (horizontalSpeed * boost) * Double(dt)
+        // The stick moves the craft along its own right and nose, which are
+        // level whatever the view is tilted to.
+        let stickMovement = orientation.act(SIMD3(Double(strafe), 0, -Double(forward))) *
+            (horizontalSpeed * boost) * Double(dt)
 
         let verticalBoost = input.isBoosting || input.isVerticalBoosting
             ? EarthflightTuning.boostMultiplier
             : 1
-        // The vertical buttons move along local up, whatever the attitude.
+        // The vertical buttons move along local up.
         let verticalMovement = SIMD3<Double>(
             0,
             Double(vertical) * verticalSpeed * verticalBoost * Double(dt),
             0
         )
 
-        integrate(localDisplacement: attitudeMovement + verticalMovement)
+        integrate(localDisplacement: stickMovement + verticalMovement)
     }
 
     /// Moves the render origin to the craft once it has drifted far enough for

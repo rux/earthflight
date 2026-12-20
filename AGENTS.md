@@ -13,14 +13,15 @@ It is a hobby project, not a mathematical proof.
 
 ## The other three files
 
-* /**docs/GOTCHAS.md** — hard-won knowledge the code cannot show: library and
+* **docs/GOTCHAS.md** — hard-won knowledge the code cannot show: library and
   platform traps, and approaches already tried and abandoned. Read the relevant
   section before touching tiles, Cesium, RealityKit presentation, flight, the
   sky, giant mode, attribution or any Objective-C callback. It exists so you do
   not repeat an investigation that has already been paid for once.
-* **/**docs/MILESTONES.md** — what was built, in order, and what is left.
-* **/**docs/BUILDING.md** — how to build from scratch: the known-good toolchain,
+* **docs/MILESTONES.md** — what was built, in order, and what is left.
+* **docs/BUILDING.md** — how to build from scratch: the known-good toolchain,
   pinned commits and exact commands. Instructions, not history; keep it that way.
+
 READ THESE before making any changes.
 
 ## How this project likes to be treated
@@ -58,9 +59,10 @@ types or files ahead of the work that needs them.
 
 ### Tests are opt-in
 
-`earthflightTests` holds 29 focused regression tests and they earn their place:
-they pin flight invariants, transform round-trips, texture orientation, sky and
-star maths and HUD geometry that would otherwise need the headset to check.
+`earthflightTests` holds 28 focused regression tests and they earn their place:
+they pin flight invariants, the view tilt, transform round-trips, texture
+orientation, sky and star maths and HUD geometry that would otherwise need the
+headset to check.
 
 Do not add tests unless asked. When asked, add the smallest focused test to that
 existing target — no second target, no fixtures, no mocking framework. Never
@@ -82,6 +84,9 @@ change needs different tuning, say so and let the owner decide.
 * Head direction never steers the craft. The controller owns craft pose; the head
   owns the view. The combined pose feeds Cesium's tile selection, which is
   rendering input, not flight input.
+* The craft is always level. It has a position and a heading, and no pitch or
+  roll. Looking down is the view tilt, which turns the world in front of the
+  wearer and never moves the craft.
 * The craft's position is WGS84 ECEF in double precision. RealityKit only ever
   sees a metre-scale local frame, which rebases as the craft travels.
 * The system camera is never moved. `earthRoot` moves instead.
@@ -121,17 +126,20 @@ blocker — and state the blocker before changing course.
 |---|---|
 | `EarthflightApp.swift` | Entry point; launches straight into the immersive space |
 | `ImmersiveView.swift` | The `RealityView`, the per-frame scene update, and how everything is wired together |
-| `FlightState.swift` | Craft pose in double-precision ECEF, controller integration, floating-origin rebasing |
+| `FlightState.swift` | Craft position in double-precision ECEF and its heading, controller integration, floating-origin rebasing |
 | `Gamepad.swift` | GameController binding and current input state |
+| `ViewTilt.swift` | How far the view is tipped from level towards straight down, by stick or by button |
 | `EarthflightTuning.swift` | Every owner-editable constant |
-| `GoogleTileRenderer.swift` | Cesium's selected tiles as RealityKit entities: preparation, publication, retirement, render frame |
+| `GoogleTileRenderer.swift` | Cesium's selected tiles as RealityKit entities: preparation, publication, retirement, render frame, and the haze drawn on them during a reveal |
 | `CesiumBridge.h` / `.mm` | The Objective-C++ boundary: hosts the Cesium tileset and decodes glTF into flat primitive payloads |
 | `MatrixPrecision.swift` | Double/Float casts between the planetary maths and RealityKit |
 | `CGImage+RGBA8.swift` | The one way texels become a RealityKit texture: tiles, sky and stars |
 | `HeadTracking.swift` | Head pose relative to the craft |
 | `SkyDome.swift` | The air-mass sky gradient and its dome |
 | `StarField.swift` | Stars, faded in by air mass |
-| `HeadUpDisplay.swift` | The nose ring, horizon bar and optional altimeter, and how far away each is drawn |
+| `TerrainReveal.swift` | The haze that hides a place at launch and after a jump, and the fade that clears it |
+| `TerrainHaze.usda` | The shader graph material that hazes tiles by distance during the fade |
+| `HeadUpDisplay.swift` | The centre ring, level bar and optional altimeter, and how far away they are drawn |
 | `GiantMode.swift` | How large the wearer is, and therefore how small the world is |
 | `JumpTo.swift` | The `+` voice teleport: speech, MapKit, elevation, geoid correction |
 | `GoogleAttributionView.swift` | Required Google branding and current credits |
@@ -149,15 +157,15 @@ Verify any new button on the headset rather than inferring it.
 
 | Input | Behaviour |
 |---|---|
-| Left stick up/down | Forward/backward |
+| Left stick up/down | Forward/backward, always level |
 | Left stick left/right | Strafe |
 | Right stick left/right | Yaw |
-| Right stick up/down | Pitch, aircraft-style inverted |
+| Right stick up/down | Tilt the view between level and straight down; forward tips it down |
 | Left-stick click | General speed boost |
-| Right-stick click | Full orientation reset to the launch attitude |
+| Right-stick click | Face north |
 | Either shoulder button (L, R) | Ascend; both together adds the vertical boost |
 | Either trigger (ZL, ZR) | Descend; both together adds the vertical boost |
-| Left / top face button (`buttonX` / `buttonY`) | Roll left / roll right |
+| Capture (`GCInputButtonShare`), or the bottom face button (`buttonA`) | Glide the view to level or to straight down, whichever it is not at |
 | Primary menu button (`buttonMenu`, `+`) | Open voice Jump To |
 | Secondary menu button (`buttonOptions`, `-`) | Cycle the head-up display: marks, marks with altimeter, off |
 | D-pad up / down | Grow / shrink the wearer; see giant mode below |
@@ -166,9 +174,13 @@ On an Xbox controller the shoulder buttons, triggers and menu buttons should be
 LB/RB, LT/RT, Menu and View; on a PlayStation controller L1/R1, L2/R2, Options
 and Create. Neither has been tried.
 
-Inverted pitch means pushing the right stick physically forward pitches the nose
-down. The D-pad's left and right, the bottom and right face buttons and the Home
-button are unused.
+The view tilt changes what is seen, not how the craft moves: in the overhead
+view the left stick still moves the craft over the ground, so forward is towards
+the top of the map. The bottom face button doubles for Capture in case the system
+keeps Capture for itself or a controller's profile lacks it.
+
+The D-pad's left and right, the right, left and top face buttons (`buttonB`,
+`buttonX`, `buttonY`) and the Home button are unused.
 
 ## Toolchain transitions
 

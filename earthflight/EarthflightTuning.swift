@@ -5,7 +5,7 @@ import Foundation
 // target defaults to MainActor isolation and the sky gradient reads them from
 // a background task.
 nonisolated enum EarthflightTuning {
-    // MARK: - Launch and Jump To
+    // MARK: - Launch and the reveal
 
     // South Bank by Westminster Bridge, looking across the Thames towards Parliament.
     static let launchLatitudeDegrees = 51.5001
@@ -20,6 +20,11 @@ nonisolated enum EarthflightTuning {
     static let terrainSettleSeconds = 0.35
     // Seconds before revealing even a partial view on a slow connection.
     static let hazeMaximumWaitSeconds = 6.0
+    // Seconds for the haze to rise from black to its colour, counted from the
+    // launch or the jump, so that a wait is seen to be going somewhere. Equal
+    // to the launch hold, so the launch haze reaches full colour as it starts
+    // to clear.
+    static let hazeRiseSeconds = 5.0
     // Seconds for the haze to clear after either hold.
     static let hazeFadeSeconds = 3.0
     // Earth metres at which a surface has half the maximum reveal delay.
@@ -29,7 +34,7 @@ nonisolated enum EarthflightTuning {
     // Metres around the head, beyond the panels and overhead credits.
     static let hazeRadiusMeters: Float = 3
     // Pale atmospheric blue in sRGB, each channel from zero to one.
-    static let hazeColor = SIMD3<Double>(0.63, 0.76, 0.86)
+    static let hazeColour = SIMD3<Double>(0.63, 0.76, 0.86)
 
     // MARK: - Controller
 
@@ -37,15 +42,12 @@ nonisolated enum EarthflightTuning {
     // rises from zero, so there is no jump in speed at the edge.
     static let controllerDeadZone: Float = 0.12
     static let yawRateRadiansPerSecond: Float = 1.2
-    static let pitchRateRadiansPerSecond: Float = 1.0
+    // How fast the right stick tilts the view between level and overhead.
+    static let viewTiltRateRadiansPerSecond: Float = 1.0
     // Seconds for a button press to ease from the current tilt to either endpoint.
     static let viewTiltTransitionSeconds: Double = 1.0
-    static let rollRateRadiansPerSecond: Float = 0.45
 
     // MARK: - Flight
-
-    // Stops right-stick pitch reaching vertical and flipping the craft over.
-    static let maximumPitchFromHorizonDegrees: Float = 80
 
     // Speed scales with height above the ground straight below the craft,
     // measured against the tiles already loaded. Until the first measurement
@@ -81,10 +83,10 @@ nonisolated enum EarthflightTuning {
     // release, linearly. Zero disables the fade.
     static let movementReleaseDurationSeconds: Float = 0.5
 
-    // The same fade on right-stick yaw and pitch, so a turn eases out instead
-    // of stopping dead. Keep it much shorter than the movement fade: a long one
-    // keeps the view turning after the stick is released, which reads as
-    // overshoot rather than weight. Roll is not affected. Zero disables it.
+    // The same fade on yaw, so a turn eases out instead of stopping dead. Keep
+    // it much shorter than the movement fade: a long one keeps the view turning
+    // after the stick is released, which reads as overshoot rather than weight.
+    // The view tilt has no fade. Zero disables it.
     static let steeringReleaseDurationSeconds: Float = 0.15
 
     // The one flight ceiling, the Moon's mean distance. Render-local positions
@@ -131,14 +133,6 @@ nonisolated enum EarthflightTuning {
     // of the detail. Cesium's default.
     static let loadingDescendantLimit: UInt32 = 20
 
-    // Unitless minimum distance weight in the load queue. Zero restores
-    // Cesium's original priority, where tiles straight ahead score zero at any distance.
-    static let tileLoadPriorityDistanceWeight: Double = 0.25
-
-    // Seconds of craft travel to favour in the existing tile queue. Zero
-    // disables prediction. Slower flight naturally shortens the distance.
-    static let tileLoadLookAheadSeconds: Double = 1.0
-
     // Seconds to keep the last complete view during a handoff before showing
     // the ready tiles in the new view, so a slow load cannot freeze a turn.
     static let maximumTileSelectionHoldSeconds: Double = 0.5
@@ -154,9 +148,9 @@ nonisolated enum EarthflightTuning {
     // mipmaps. Nothing is cached on disk.
     static let maximumCachedBytes: Int64 = 1024 * 1024 * 1024
 
-    // Despite its documentation, in cesium-native 0.64 this only makes tiles
-    // outside the view load and report upward. It is not a guarantee that a
-    // refinement leaves no holes.
+    // Despite its documentation, this only makes tiles outside the view load
+    // and report upward. It is not a guarantee that a refinement leaves no
+    // holes.
     static let forbidTileHoles = true
 
     // MARK: - Presentation
@@ -202,14 +196,14 @@ nonisolated enum EarthflightTuning {
 
     // MARK: - Head-up display
 
-    // A ring on the nose axis and a bar in the local horizontal plane, with a
-    // gap the ring sits in. Sizes are angles, not metres: how far away each
-    // mark is drawn follows the ground it covers; see `HeadUpDisplay`.
+    // A ring at the centre of view and a level bar through it, with a gap the
+    // ring sits in. Sizes are angles, not metres: how far away the marks are
+    // drawn follows the ground they cover; see `HeadUpDisplay`.
     static let headUpDisplayColour = SIMD3<Double>(0.12, 0.75, 0.12)
     static let headUpDisplayOpacity: Float = 0.45
 
-    // A ring leaves what the nose points at visible through its middle. The
-    // stroke is measured radially and ignored by a filled disc.
+    // A ring leaves what it marks visible through its middle. The stroke is
+    // measured radially and ignored by a filled disc.
     static let headUpDisplayCircleStyle = HeadUpDisplayCircleStyle.outlineRing
     static let headUpDisplayCircleDiameterDegrees = 1.5
     static let headUpDisplayCircleStrokeDegrees = 0.1

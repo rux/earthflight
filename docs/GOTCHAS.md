@@ -100,7 +100,11 @@ imagery, or Cesium's LOD; every past visual defect was ours.
 
 ---
 
-## Cesium Native 0.64
+## Cesium Native
+
+Learned on 0.64. The build is now 0.67, and only the `forbidHoles`,
+`enableLodTransitionPeriod` and `computeLoadProgress` entries have been checked
+against its source.
 
 * **`Tile::isRenderable` does not mean "has content".** It is false for every
   `Done` tile that is unconditionally refined and has children, which is exactly
@@ -131,6 +135,10 @@ imagery, or Cesium's LOD; every past visual defect was ours.
 * Google's rate limit, not Cesium, caps loading. With
   `maximumSimultaneousTileLoads` at 10 or more the owner could provoke 429s; at 8
   they could not.
+* `computeLoadProgress` describes only the view just traversed: the share of the
+  tiles that traversal visited which are not still loading. Nothing carries over
+  from the previous view, so after a jump the first update already reports the
+  destination, and the reveal can wait on it.
 
 ### Tile gaps: blind alleys already measured
 
@@ -145,9 +153,14 @@ imagery, or Cesium's LOD; every past visual defect was ours.
   to 96 tiles to a render set of 90–236 and starves loading. Worse than the
   defect.
 * Never retiring anything leaves large areas stuck on coarse tiles.
-* Reordering the load queue nearest-first (built through `TileLoadRequester`)
-  made no visible difference: Google's rate limit caps how many tiles arrive, not
-  which.
+* Reordering the load queue was built twice and removed twice: Google's rate
+  limit caps how many tiles arrive, not which. First nearest-first, through
+  `TileLoadRequester`, which made no visible difference. Then inside Cesium's
+  own priority, as a source patch to `computeTilePriority`: a floor under the
+  distance weight, because upstream scores every tile dead ahead zero however
+  far away it is, and a lower score for tiles near the next second of the flight
+  path. Loading did not improve enough to be worth carrying a patch to Cesium's
+  selection code.
 * Counting camera-visible children that are neither selected nor an ancestor of
   anything selected reports two to nine "gaps" every update, even when idle,
   because Google's bounding volumes are loose. Do not treat it as evidence alone.
@@ -161,10 +174,11 @@ meshes. Do not revive the ancestor shell.
 
 ## Flight and coordinates
 
-* **Do not restore incremental `yaw * orientation * pitch` accumulation.** Yaw
-  and pitch together, including a diagonal right stick, must leave the horizon
-  level with roll at zero; only rebuilding the basis from stored heading, pitch
-  and roll does that.
+* **Craft pitch and roll were built, flown and removed.** The right stick
+  pitched the nose and the left stick then climbed or dived along it; two face
+  buttons rolled. This is a viewer, not a flight simulator, and the owner found
+  it much better without them: the craft stays level, and looking down is a tilt
+  of the view that never moves the craft. Do not bring them back as realism.
 * A release fade must start from the stick's last value, not the strongest point
   of the gesture. Fading from the peak made a slow, hand-eased release kick back
   to nearly full turn rate as it reached centre.
@@ -180,6 +194,11 @@ meshes. Do not revive the ancestor shell.
   the worst slope ratio from 8.6 to 1.7; do not go back to save a few lines.
 * The ray march is not a banding cause. Raising `marchSampleCount` was tried and
   reverted.
+* **Cesium's tangent frame is not geodetic up at height.**
+  `LocalHorizontalCoordinateSystem` takes the ellipsoid normal at the point it
+  is given, in the air, not on the ground below. At the flight ceiling that is
+  0.19 degrees out at London's latitude, enough to tip the whole sky. The dome
+  takes up from latitude and longitude instead.
 
 ---
 
@@ -201,15 +220,15 @@ correctness depends on not compensating for it anywhere else.
 
 ## Head-up display
 
-* The marks hang from the wearer's head position, with the craft's orientation.
-  Do not anchor them to the craft origin again: a seated wearer's eyes are some
-  30 cm below it, and at any distance near enough to matter that swings the ring
-  well off the nose.
-* Each mark's distance comes from the ground it covers and shrinks with the
+* The marks hang from the wearer's head position. Do not anchor them to the
+  craft origin again: a seated wearer's eyes are some 30 cm below it, and at any
+  distance near enough to matter that swings the ring well off the centre of
+  view.
+* The marks' distance comes from the ground the ring covers and shrinks with the
   world. A fixed distance, the original 1,000 m, puts the marks far behind the
   ground in giant mode, where they are seen double against it.
 * The ground is a sphere at the height last measured below the craft. A true
-  ray cast down the nose was considered and not built: Cesium tests every
+  ray cast along the centre of view was considered and not built: Cesium tests every
   triangle of every tile the ray crosses, on the main thread, and a level ray
   over a city crosses many. If steep relief makes the ring sit visibly off the
   surface in giant mode, that is the next step, and it needs measuring first.

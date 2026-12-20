@@ -14,8 +14,7 @@ final class Gamepad {
         case jumpTo
         case cycleHeadUpDisplay
         case toggleOverhead
-        case toggleOverheadFallback
-        case resetView
+        case faceNorth
         /// How large the wearer is. See `GiantMode`.
         case grow
         case shrink
@@ -79,11 +78,12 @@ final class Gamepad {
         // pair adds the boost.
         let climbing = gamepad.leftShoulder.isPressed || gamepad.rightShoulder.isPressed
         let descending = gamepad.leftTrigger.isPressed || gamepad.rightTrigger.isPressed
+        // The right stick's x turns the craft; its y tilts the view, which is
+        // presentation and never reaches flight.
         let rightStick = Self.deadZoned(gamepad.rightThumbstick)
         let flight = FlightInput(
             leftStick: Self.deadZoned(gamepad.leftThumbstick),
-            // Only yaw reaches flight, even when the stick is pushed diagonally.
-            rightStick: [rightStick.x, 0],
+            yaw: rightStick.x,
             vertical: (climbing ? 1 : 0) - (descending ? 1 : 0),
             isBoosting: gamepad.leftThumbstickButton?.isPressed ?? false,
             isVerticalBoosting:
@@ -93,32 +93,21 @@ final class Gamepad {
         return (flight, rightStick.y)
     }
 
-    /// One-shot actions already dismiss the intro in their press handlers.
-    /// Include unused face buttons and D-pad directions as well as flight input.
-    var hasHeldInput: Bool {
-        guard let pad = boundController?.extendedGamepad else { return false }
-        return pad.leftShoulder.isPressed || pad.rightShoulder.isPressed ||
-            pad.leftTrigger.isPressed || pad.rightTrigger.isPressed ||
-            pad.leftThumbstickButton?.isPressed == true ||
-            pad.buttonB.isPressed || pad.buttonX.isPressed || pad.buttonY.isPressed ||
-            pad.dpad.left.isPressed || pad.dpad.right.isPressed
-    }
-
-    /// The element behind each one-shot button. `buttonMenu` is the primary
+    /// The elements behind each one-shot button. `buttonMenu` is the primary
     /// menu button and `buttonOptions` the secondary one: + and - on a Switch
-    /// Pro.
-    private static func element(
+    /// Pro. The overhead toggle is on Capture, and also on the bottom face
+    /// button in case the system reserves Capture or the profile omits it.
+    private static func elements(
         for button: Button,
         on gamepad: GCExtendedGamepad
-    ) -> GCControllerButtonInput? {
+    ) -> [GCControllerButtonInput?] {
         switch button {
-        case .jumpTo: gamepad.buttonMenu
-        case .cycleHeadUpDisplay: gamepad.buttonOptions
-        case .toggleOverhead: gamepad.buttons[GCInputButtonShare]
-        case .toggleOverheadFallback: gamepad.buttonA
-        case .resetView: gamepad.rightThumbstickButton
-        case .grow: gamepad.dpad.up
-        case .shrink: gamepad.dpad.down
+        case .jumpTo: [gamepad.buttonMenu]
+        case .cycleHeadUpDisplay: [gamepad.buttonOptions]
+        case .toggleOverhead: [gamepad.buttons[GCInputButtonShare], gamepad.buttonA]
+        case .faceNorth: [gamepad.rightThumbstickButton]
+        case .grow: [gamepad.dpad.up]
+        case .shrink: [gamepad.dpad.down]
         }
     }
 
@@ -145,12 +134,13 @@ final class Gamepad {
         boundController = controller
         print("Controller connected: vendor=\(controller.vendorName ?? "unknown"), category=\(controller.productCategory)")
 
-        // Request Capture directly. Keep the bottom face button available
-        // even if the system reserves Capture or omits it from the profile.
+        // Ask the system not to keep Capture for its own screenshot gesture.
         gamepad.buttons[GCInputButtonShare]?.preferredSystemGestureState = .disabled
         for button in Button.allCases {
-            Self.element(for: button, on: gamepad)?.pressedChangedHandler = { [weak self] _, _, pressed in
-                if pressed { self?.onPress?(button) }
+            for element in Self.elements(for: button, on: gamepad) {
+                element?.pressedChangedHandler = { [weak self] _, _, pressed in
+                    if pressed { self?.onPress?(button) }
+                }
             }
         }
     }
@@ -163,7 +153,9 @@ final class Gamepad {
         if let gamepad = controller.extendedGamepad {
             gamepad.buttons[GCInputButtonShare]?.preferredSystemGestureState = .enabled
             for button in Button.allCases {
-                Self.element(for: button, on: gamepad)?.pressedChangedHandler = nil
+                for element in Self.elements(for: button, on: gamepad) {
+                    element?.pressedChangedHandler = nil
+                }
             }
         }
         print("Controller disconnected.")

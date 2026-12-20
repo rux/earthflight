@@ -17,7 +17,7 @@ The native libraries must be built by the same Xcode that builds the app. The cu
 | vcpkg | `56bb2411609227288b70117ead2c47585ba07713`, submodule `ThirdParty/vcpkg` |
 | Local patches | `patches/cesium-native-visionos.patch`, `patches/vcpkg-openssl-visionos.patch` |
 | Host tools | CMake 4.4 and Ninja 1.13, from Homebrew |
-| Device | Original M2 Apple Vision Pro (headset verification pending) |
+| Device | Original M2 Apple Vision Pro |
 
 ## Steps
 
@@ -58,8 +58,6 @@ The script is the single source of truth for CMake options; do not duplicate the
 **Choosing an Xcode.** An explicit `DEVELOPER_DIR` is used as-is and must be a full Xcode. Otherwise the script uses whichever Xcode `xcode-select` selects. If nothing is selected, it scans `/Applications` and continues only if it finds exactly one Xcode.
 
 **The patches.** Cesium Native and vcpkg treat iOS as the only Apple platform without JIT. The patches extend that to visionOS: asmjit is left out, blend2d's `jit` feature is disabled, and OpenSSL is built for `darwin64-arm64` with `no-asm`.
-
-**Tile request order.** The Cesium patch adds a distance weight to the existing priority calculation within each load group. Change `tileLoadPriorityDistanceWeight` in `EarthflightTuning.swift` to adjust it without rebuilding Cesium. The queue also favours tiles along the next `tileLoadLookAheadSeconds` of craft motion. Set both values to zero to restore upstream ordering.
 
 **Unused native features.** Earthflight uses URLSession for Google requests and renders triangle meshes. The build disables CesiumCurl and the SPZ Gaussian splat decoder. The Cesium patch also excludes curl from the visionOS vcpkg manifest because the CMake switch alone still installs it. Keep OpenSSL for s2geometry.
 

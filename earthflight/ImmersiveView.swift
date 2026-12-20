@@ -33,15 +33,12 @@ struct ImmersiveView: View {
 
     var body: some View {
         RealityView { content, attachments in
-            #if DEBUG
-            NSLog("Startup: scene setup begins")
-            #endif
             let renderer = await GoogleTileRenderer(renderLocalFromEcef: flightState.renderLocalFromEcef)
             let sky = await SkyDome(ellipsoidHeightMeters: flightState.ellipsoidHeightMeters)
             self.sky = sky
             renderer.earthRoot.addChild(sky.entity)
             content.add(renderer.earthRoot)
-            content.add(reveal.haze)
+            content.add(reveal.entity)
 
             // Keep the nose along immersive -Z. Including the launch bearing
             // here would cancel it against the inverse craft pose below.
@@ -55,89 +52,86 @@ struct ImmersiveView: View {
             addPanels(from: attachments, to: &content)
             reveal.begin(intro: true)
 
-            #if DEBUG
-            NSLog("Startup: sky and panels ready, starting Cesium")
-            #endif
             renderer.startTiles()
 
             sceneUpdateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
                 let deltaTime = event.deltaTime
 
                 let input = jumpTo.isActive ? nil : gamepad.currentInput()
-                if reveal.haze.isEnabled, let input,
-                   input.flight.leftStick != .zero || input.flight.rightStick != .zero ||
-                   input.tilt != 0 || gamepad.hasHeldInput {
+                // Any movement clears the haze, as any button does in `task`.
+                if reveal.isActive, let input, input.flight != FlightInput() || input.tilt != 0 {
                     reveal.dismiss()
                 }
                 viewTilt.advance(stick: input?.tilt ?? 0, deltaTime: deltaTime)
-                let tileLookAhead = advanceFlight(input: input?.flight, deltaTime: deltaTime)
+                advanceFlight(input: input?.flight, deltaTime: deltaTime)
                 flightState.measureGroundIfDue(deltaTime: deltaTime)
                 // A size change already requested continues during Jump To.
                 giantMode.advance(deltaTime: deltaTime)
 
                 // Compose in Double before handing the local transform to RealityKit.
-                let pose = flightState.presentation
+                // The tilt turns the world about the craft's right axis.
                 let tilt = simd_quatd(angle: viewTilt.radians, axis: [1, 0, 0])
                 let worldFromRenderLocal = simd_float4x4(FlightState.worldFromRenderLocal(
                     worldFromCraftAtLaunch: worldFromCraftAtLaunch * simd_double4x4(tilt),
-                    renderLocalFromCraft: pose.craft,
+                    renderLocalFromCraft: flightState.renderLocalFromCraft,
                     worldScale: giantMode.worldScale
                 ))
                 renderer.earthRoot.transform = Transform(matrix: worldFromRenderLocal)
                 renderer.renderLocalFromEcef = flightState.renderLocalFromEcef
                 sky.update(
                     renderLocalFromEcef: flightState.renderLocalFromEcef,
-                    renderLocalPosition: simd_make_double3(pose.tangent.columns.3),
+                    renderLocalPosition: flightState.renderLocalPosition,
                     cartographic: flightState.cartographic,
                     deltaTime: deltaTime
                 )
 
-                let missing = gamepad.shouldShowWarning(deltaTime: deltaTime)
-                if missing != isGamepadMissing { isGamepadMissing = missing }
+                // Map the tracked head back through the exact transform just drawn.
+                // Only tile selection sees head direction.
                 let worldFromHead = headTracking.currentWorldFromHead()
-                if reveal.haze.isEnabled {
-                    if let worldFromHead {
-                        reveal.haze.position = simd_make_float3(worldFromHead.columns.3)
+                if let worldFromHead {
+                    let ecefFromHead = flightState.ecefFromRenderLocal *
+                        simd_double4x4(worldFromRenderLocal.inverse * worldFromHead)
+                    if let credits = renderer.updateTiles(ecefFromHead: ecefFromHead, deltaTime: deltaTime),
+                       credits != attribution {
+                        attribution = credits
                     }
-                    reveal.advance(deltaTime: deltaTime, tracking: worldFromHead != nil,
-                                   worldScale: Float(giantMode.worldScale))
                 }
+                let headPosition = worldFromHead.map { simd_make_float3($0.columns.3) }
+
+                // After the tile update: the reveal reads this frame's load
+                // figure, and tiles just published join the fade at once.
+                reveal.advance(
+                    deltaTime: deltaTime,
+                    headPosition: headPosition,
+                    terrainLoadPercent: CesiumBridge.terrainLoadPercent,
+                    worldScale: Float(giantMode.worldScale)
+                )
                 jumpTo.updateArrivalCard(isCovered: reveal.isCovered)
                 // At giant scale even the ground can be inside the haze sphere.
-                // Keep preparing tiles normally while the opaque cover is up.
+                // Tiles go on being prepared while the opaque cover is up.
                 if renderer.earthRoot.isEnabled == reveal.isCovered {
                     renderer.earthRoot.isEnabled = !reveal.isCovered
                 }
+                renderer.updateHaze(
+                    progress: reveal.fadeProgress,
+                    colour: reveal.colour,
+                    worldScale: Float(giantMode.worldScale)
+                )
+
+                let missing = gamepad.shouldShowWarning(deltaTime: deltaTime)
+                if missing != isGamepadMissing { isGamepadMissing = missing }
                 // The speed curve's height is the smoothed one, so the marks do
                 // not jump in depth each time the ground is measured.
                 headUpDisplay.update(
-                    craftOrientation: pose.attitude,
-                    viewTilt: simd_quatf(vector: SIMD4<Float>(tilt.vector)),
+                    viewTiltRadians: viewTilt.radians,
                     groundDistanceHeightMeters: flightState.speedReferenceHeightMeters,
                     altimeterHeightMeters: flightState.heightAboveMeasuredGroundMeters,
-                    headWorldPosition: worldFromHead.map { simd_make_float3($0.columns.3) },
+                    headWorldPosition: headPosition,
                     worldScale: giantMode.worldScale,
-                    isJumpToCardShown: jumpTo.isCardShown || reveal.haze.isEnabled,
-                    isGamepadWarningShown: isGamepadMissing,
+                    isSuppressed: jumpTo.isCardShown || reveal.isActive || isGamepadMissing,
                     deltaTime: deltaTime
                 )
                 updateRateLimitNotice()
-
-                // Map the tracked head back through the exact transform just drawn.
-                // Only tile selection sees head direction.
-                defer {
-                    renderer.updateHaze(progress: reveal.progress, worldScale: Float(giantMode.worldScale))
-                }
-                guard let worldFromHead else { return }
-                let ecefFromHead = flightState.ecefFromRenderLocal *
-                    simd_double4x4(worldFromRenderLocal.inverse * worldFromHead)
-                if let credits = renderer.updateTiles(
-                    ecefFromHead: ecefFromHead,
-                    lookAhead: tileLookAhead,
-                    deltaTime: deltaTime
-                ), credits != attribution {
-                    attribution = credits
-                }
             }
         } attachments: {
             Attachment(id: Panel.intro) {
@@ -202,8 +196,8 @@ struct ImmersiveView: View {
                 switch button {
                 case .jumpTo: jumpTo.start()
                 case .cycleHeadUpDisplay: headUpDisplay.cycleMode()
-                case .toggleOverhead, .toggleOverheadFallback: viewTilt.toggle()
-                case .resetView: flightState.resetView()
+                case .toggleOverhead: viewTilt.toggle()
+                case .faceNorth: flightState.faceNorth()
                 case .grow: giantMode.grow()
                 case .shrink: giantMode.shrink()
                 }
@@ -215,9 +209,9 @@ struct ImmersiveView: View {
         }
     }
 
-    /// A jump replaces a frame of flight. Only ordinary movement contributes
-    /// to tile prediction, so a teleport cannot produce a planet-sized lead.
-    private func advanceFlight(input: FlightInput?, deltaTime: TimeInterval) -> SIMD3<Double> {
+    /// A jump replaces a frame of flight, and flight is held while one is
+    /// under way.
+    private func advanceFlight(input: FlightInput?, deltaTime: TimeInterval) {
         if let destination = jumpTo.takePendingDestination() {
             reveal.begin(intro: false)
             flightState.jump(
@@ -226,15 +220,11 @@ struct ImmersiveView: View {
                 groundEllipsoidHeightMeters: destination.groundEllipsoidHeightMeters,
                 heightAboveGroundMeters: EarthflightTuning.jumpHeightAboveGroundMeters
             )
-            return .zero
+            return
         }
-        guard !jumpTo.isActive else { return .zero }
-        let start = flightState.craftEcefPosition
+        guard !jumpTo.isActive else { return }
         flightState.advance(input: input, deltaTime: deltaTime)
         flightState.rebaseIfNeeded()
-        guard deltaTime > 0 else { return .zero }
-        return (flightState.craftEcefPosition - start) *
-            (EarthflightTuning.tileLoadLookAheadSeconds / deltaTime)
     }
 
     private func updateRateLimitNotice() {
@@ -266,8 +256,8 @@ struct ImmersiveView: View {
             content.add(warning)
         }
         if let notice = attachments.entity(for: Panel.rateLimitNotice) {
-            // Below the Jump To card, about 16 degrees under the nose, so it
-            // covers neither the view ahead nor the card.
+            // Below the Jump To card, about 16 degrees under straight ahead,
+            // so it covers neither the view ahead nor the card.
             notice.position = [0, 1.15, -1.25]
             notice.components.set(BillboardComponent())
             content.add(notice)
@@ -302,130 +292,5 @@ struct ImmersiveView: View {
         jumpTo.cancel()
         sky?.stop()
         CesiumBridge.stopTiles()
-    }
-}
-
-/// The scene drives both panel visibility and the fade.
-private final class TerrainReveal {
-    weak var introPanel: Entity?
-    private var isLaunch = false
-    private var waited = 0.0
-    private var settled = 0.0
-    private var fading = 0.0
-    var isCovered: Bool { haze.isEnabled && fading == 0 }
-
-    private let backdrop: UnlitMaterial = {
-        let color = EarthflightTuning.hazeColor
-        var material = UnlitMaterial(color: .init(red: color.x, green: color.y, blue: color.z, alpha: 1))
-        material.faceCulling = .front
-        return material
-    }()
-
-    let haze = Entity()
-    private lazy var cover = ModelEntity(mesh: .generateSphere(radius: EarthflightTuning.hazeRadiusMeters),
-                                        materials: [backdrop])
-
-    var progress: Float? {
-        guard haze.isEnabled, fading > 0 else { return nil }
-        return Float(fading / EarthflightTuning.hazeFadeSeconds)
-    }
-
-    func begin(intro: Bool) {
-        isLaunch = intro
-        introPanel?.isEnabled = intro
-        waited = 0
-        settled = 0
-        fading = 0
-        // During the hold, ordinary opaque depth testing puts the backdrop
-        // behind the attachments. A depth-ignoring overlay can cover them.
-        if cover.parent == nil { haze.addChild(cover) }
-        cover.scale = .one
-        cover.components.remove(OpacityComponent.self)
-        cover.model?.materials = [backdrop]
-        haze.isEnabled = true
-    }
-
-    func dismiss() {
-        introPanel?.isEnabled = false
-        haze.isEnabled = false
-        fading = 0
-    }
-
-    func advance(deltaTime: TimeInterval, tracking: Bool, worldScale: Float) {
-        if fading == 0 {
-            let firstFrame = waited == 0
-            waited += deltaTime
-            if isLaunch {
-                guard waited >= EarthflightTuning.introHoldSeconds else { return }
-                introPanel?.isEnabled = false
-            } else {
-                // The bridge still reports the old location on the jump frame.
-                let ready = tracking && !firstFrame &&
-                    CesiumBridge.terrainLoadPercent >= EarthflightTuning.revealLoadPercent
-                settled = ready ? settled + deltaTime : 0
-                guard settled >= EarthflightTuning.terrainSettleSeconds ||
-                        waited >= EarthflightTuning.hazeMaximumWaitSeconds else { return }
-            }
-            // During the reveal the terrain shader handles every opaque surface.
-            // Move the cover behind the landscape to fade the sky last.
-            var skyCover = backdrop
-            skyCover.blending = .transparent(opacity: .init(scale: 1))
-            skyCover.writesDepth = false
-            cover.model?.materials = [skyCover]
-        }
-        fading += deltaTime
-        guard fading < EarthflightTuning.hazeFadeSeconds else {
-            dismiss()
-            return
-        }
-        let radius = EarthflightTuning.skyDomeRadiusMeters * worldScale
-        cover.scale = .init(repeating: (radius * 0.9) / EarthflightTuning.hazeRadiusMeters)
-        let duration = EarthflightTuning.hazePointFadeFraction
-        let remaining = Float(1 - fading / EarthflightTuning.hazeFadeSeconds)
-        let t = min(1, remaining / duration)
-        cover.components.set(OpacityComponent(opacity: t * t * (3 - 2 * t)))
-    }
-}
-
-/// Presentation only. The button alternates destinations, even mid-transition.
-private final class ViewTilt {
-    private(set) var radians = 0.0
-    private var overhead = false
-    private var startAngle = 0.0
-    private var elapsed: TimeInterval?
-
-    func toggle() {
-        overhead.toggle()
-        startAngle = radians
-        elapsed = 0
-    }
-
-    func advance(stick: Float, deltaTime: TimeInterval) {
-        let limit = Double.pi / 2
-        if let elapsed {
-            // The button owns the tilt until arrival.
-            let duration = EarthflightTuning.viewTiltTransitionSeconds
-            let time = elapsed + deltaTime
-            let target = overhead ? limit : 0
-            guard time < duration else {
-                radians = target
-                self.elapsed = nil
-                return
-            }
-            let t = time / duration
-            // Quintic smootherstep gives zero velocity and acceleration at both ends.
-            let progress = t * t * t * (10 + t * (6 * t - 15))
-            radians = startAngle + (target - startAngle) * progress
-            self.elapsed = time
-            return
-        }
-
-        // Pushing forward tips the view down. Reaching an endpoint manually
-        // makes the next press travel to the opposite one.
-        let step = Double(stick * EarthflightTuning.pitchRateRadiansPerSecond) * deltaTime
-        radians = min(limit, max(0, radians + step))
-        if radians == 0 || radians == limit {
-            overhead = radians == limit
-        }
     }
 }

@@ -1,6 +1,9 @@
 [submodule "ThirdParty/cesium-native"]
-	path = ThirdParty/cesium-native
-	url = https://github.com/CesiumGS/cesium-native.git
+    path = ThirdParty/cesium-native
+    url = https://github.com/CesiumGS/cesium-native.git
+    ignore = dirty
+
 [submodule "ThirdParty/vcpkg"]
-	path = ThirdParty/vcpkg
-	url = https://github.com/microsoft/vcpkg.git
+    path = ThirdParty/vcpkg
+    url = https://github.com/microsoft/vcpkg.git
+    ignore = dirty

@@ -794,9 +794,8 @@ struct EarthflightTests {
         ] {
             let horizontalSpeed = (
                 EarthflightTuning.minimumHorizontalSpeedMetersPerSecond +
-                    EarthflightTuning.horizontalHeightSpeedFactor * height
-            ) * EarthflightTuning.horizontalSpeedMultiplier *
-                EarthflightTuning.boostMultiplier
+                    EarthflightTuning.heightSpeedFactor * height
+            ) * EarthflightTuning.boostMultiplier
             let steps = FlightState.integrationStepCount(
                 horizontalDistanceMeters: horizontalSpeed * 0.1,
                 geocentricRadiusMeters: 6_371_000 + height

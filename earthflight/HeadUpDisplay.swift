@@ -193,7 +193,7 @@ final class HeadUpDisplay {
         // every ray an answer, as the sky's ray march does.
         let height = max(heightMeters, 1)
         let earthRadius = SkyAtmosphere.earthRadiusMeters
-        let horizonDistanceSquared = height * (2 * earthRadius + height)
+        let horizonDistanceSquared = SkyAtmosphere.horizonDistanceSquared(heightMeters: height)
         // How far along the ray its closest approach to the Earth's centre is.
         let closestApproach = -(earthRadius + height) * sineOfElevation
         let reachesGround = closestApproach > 0 &&

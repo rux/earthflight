@@ -42,11 +42,11 @@ nonisolated enum EarthflightTuning {
     // can be continent-sized and kilometres out.
     static let maximumGroundTileErrorFractionOfHeight: Double = 0.25
 
-    // Forward and strafe speed: minimum + factor * height, all times the
-    // multiplier, which scales the whole curve without changing its shape.
-    static let minimumHorizontalSpeedMetersPerSecond: Double = 3
-    static let horizontalHeightSpeedFactor: Double = 0.3
-    static let horizontalSpeedMultiplier: Double = 6
+    // Ground-level speeds in m/s. Keep altitude changes finer than stick movement.
+    static let minimumHorizontalSpeedMetersPerSecond: Double = 18
+    static let minimumVerticalSpeedMetersPerSecond: Double = 1
+    // Added m/s per metre above ground, so both controls scale together.
+    static let heightSpeedFactor: Double = 1.8
     static let boostMultiplier: Double = 4
 
     // How long left-stick and vertical movement take to fade out after
@@ -59,22 +59,9 @@ nonisolated enum EarthflightTuning {
     // overshoot rather than weight. Roll is not affected. Zero disables it.
     static let steeringReleaseDurationSeconds: Float = 0.15
 
-    // Climb and descent speed, in two stages. Below the threshold a squared
-    // curve, capped to keep city flight controllable; above it a second
-    // squared term makes kilometres of height change practical.
-    static let minimumVerticalSpeedMetersPerSecond: Double = 1
-    static let lowAltitudeVerticalHeightSquaredSpeedFactor: Double = 1
-    static let maximumLowAltitudeVerticalSpeedMetersPerSecond: Double = 100
-    static let highAltitudeVerticalSpeedThresholdMeters: Double = 250
-    static let highAltitudeExcessSquaredSpeedFactor: Double = 0.0015
-    static let maximumVerticalSpeedMetersPerSecond: Double = 9_000
-
     // The one flight ceiling, the Moon's mean distance. Render-local positions
     // are Float: out here one unit in the last place is 47 m, and ten times
-    // higher the globe itself comes apart. The vertical speed cap above is not
-    // a ceiling, because pitching over and flying forward climbs at the
-    // height-scaled horizontal speed, which crosses this in seconds; coming
-    // back down the same way is as quick.
+    // higher the globe itself comes apart.
     static let maximumEllipsoidHeightMeters: Double = 384_400_000
 
     // MARK: - Jump To

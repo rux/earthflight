@@ -30,47 +30,52 @@ struct TangentFrame {
     }
 }
 
-/// A linear fade after a two-axis control is let go, on each axis separately.
-/// The output follows the control unless the control falls faster than the
-/// fade allows; then the output falls in a straight line from where it was to
-/// zero over `durationSeconds`. So letting go coasts, while easing back slowly
-/// just follows the hand. A duration of zero disables it.
+/// One control axis follows the hand, then fades linearly from its last value.
 private struct ReleaseDecay {
     let durationSeconds: Float
-    /// What each axis output last frame.
-    private var output = SIMD2<Float>.zero
-    /// How fast each axis may fall, in control units per second: set while
-    /// following, so that a fade from there takes the whole duration.
-    private var fallRate = SIMD2<Float>.zero
+    private var output: Float = 0
+    private var fallRate: Float = 0
 
     init(durationSeconds: Float) {
         self.durationSeconds = durationSeconds
     }
 
-    mutating func adjusted(_ input: SIMD2<Float>, deltaTime: Float) -> SIMD2<Float> {
-        guard durationSeconds > 0 else {
-            return input
-        }
-        for axis in 0..<2 {
-            let fading = max(0, abs(output[axis]) - fallRate[axis] * deltaTime)
-            if abs(input[axis]) >= fading {
-                output[axis] = input[axis]
-                fallRate[axis] = abs(input[axis]) / durationSeconds
-            } else {
-                // A let-go stick can rebound past centre; the Switch Pro's went
-                // as far as +0.62 after a -1.0 strafe. A rebound weaker than the
-                // fade so far is ignored like any other smaller input, so it can
-                // neither kick the craft the wrong way nor cut the fade short.
-                output[axis] = output[axis] < 0 ? -fading : fading
-            }
+    mutating func adjusted(_ input: Float, deltaTime: Float) -> Float {
+        guard durationSeconds > 0 else { return input }
+        let fading = max(0, abs(output) - fallRate * deltaTime)
+        if abs(input) >= fading {
+            output = input
+            fallRate = abs(input) / durationSeconds
+        } else {
+            // The Switch Pro rebounded to +0.62 after a -1 strafe. Keep the
+            // previous sign until the new input is stronger than the fade.
+            output = output < 0 ? -fading : fading
         }
         return output
     }
 
-    /// Forgets the fade in progress, so nothing coasts on from here.
     mutating func reset() {
-        output = .zero
-        fallRate = .zero
+        output = 0
+        fallRate = 0
+    }
+}
+
+private struct StickRelease {
+    private var x: ReleaseDecay
+    private var y: ReleaseDecay
+
+    init(durationSeconds: Float) {
+        x = ReleaseDecay(durationSeconds: durationSeconds)
+        y = ReleaseDecay(durationSeconds: durationSeconds)
+    }
+
+    mutating func adjusted(_ input: SIMD2<Float>, deltaTime: Float) -> SIMD2<Float> {
+        SIMD2(x.adjusted(input.x, deltaTime: deltaTime), y.adjusted(input.y, deltaTime: deltaTime))
+    }
+
+    mutating func reset() {
+        x.reset()
+        y.reset()
     }
 }
 
@@ -128,13 +133,13 @@ final class FlightState {
     private var pitchRadians = 0.0
     private var rollRadians = 0.0
 
-    private var movementRelease = ReleaseDecay(
+    private var movementRelease = StickRelease(
         durationSeconds: EarthflightTuning.movementReleaseDurationSeconds
     )
     private var verticalRelease = ReleaseDecay(
         durationSeconds: EarthflightTuning.movementReleaseDurationSeconds
     )
-    private var steeringRelease = ReleaseDecay(
+    private var steeringRelease = StickRelease(
         durationSeconds: EarthflightTuning.steeringReleaseDurationSeconds
     )
 
@@ -342,8 +347,7 @@ final class FlightState {
         }
         let dt = Float(min(deltaTime, 0.1))
         let movementStick = movementRelease.adjusted(input.leftStick, deltaTime: dt)
-        // One axis; the second is always zero.
-        let vertical = verticalRelease.adjusted([input.vertical, 0], deltaTime: dt).x
+        let vertical = verticalRelease.adjusted(input.vertical, deltaTime: dt)
         // What fades on the right stick is the turn rate, so the craft eases
         // out of a turn.
         let steeringStick = steeringRelease.adjusted(input.rightStick, deltaTime: dt)
@@ -364,11 +368,15 @@ final class FlightState {
         speedReferenceGroundEllipsoidHeightMeters += followFraction *
             (measuredGroundEllipsoidHeightMeters - speedReferenceGroundEllipsoidHeightMeters)
 
+        let heightSpeed = EarthflightTuning.heightSpeedFactor * speedReferenceHeightMeters
+        let horizontalSpeed = EarthflightTuning.minimumHorizontalSpeedMetersPerSecond + heightSpeed
+        let verticalSpeed = EarthflightTuning.minimumVerticalSpeedMetersPerSecond + heightSpeed
+
         let boost = input.isBoosting ? EarthflightTuning.boostMultiplier : 1
         // The stick moves the craft along its own axes, pitch included.
         let attitudeMovement = SIMD3<Double>(
             orientation.act(SIMD3<Float>(movementStick.x, 0, -movementStick.y))
-        ) * (horizontalSpeedMetersPerSecond * boost) * Double(dt)
+        ) * (horizontalSpeed * boost) * Double(dt)
 
         let verticalBoost = input.isBoosting || input.isVerticalBoosting
             ? EarthflightTuning.boostMultiplier
@@ -376,7 +384,7 @@ final class FlightState {
         // The vertical buttons move along local up, whatever the attitude.
         let verticalMovement = SIMD3<Double>(
             0,
-            Double(vertical) * verticalSpeedMetersPerSecond * verticalBoost * Double(dt),
+            Double(vertical) * verticalSpeed * verticalBoost * Double(dt),
             0
         )
 
@@ -389,35 +397,6 @@ final class FlightState {
         if originDistanceMeters >= EarthflightTuning.renderOriginRebaseDistanceMeters {
             renderFrame = TangentFrame(originEcef: craftEcefPosition)
         }
-    }
-
-    /// Forward and strafe speed at full stick, before boost: it grows in
-    /// proportion to height above the ground.
-    private var horizontalSpeedMetersPerSecond: Double {
-        (EarthflightTuning.minimumHorizontalSpeedMetersPerSecond +
-            EarthflightTuning.horizontalHeightSpeedFactor * speedReferenceHeightMeters) *
-            EarthflightTuning.horizontalSpeedMultiplier
-    }
-
-    /// Climb and descent speed, before boost: a capped squared curve near the
-    /// ground, then a second squared term above the threshold.
-    private var verticalSpeedMetersPerSecond: Double {
-        let height = speedReferenceHeightMeters
-        let lowAltitudeSpeed = min(
-            EarthflightTuning.maximumLowAltitudeVerticalSpeedMetersPerSecond,
-            EarthflightTuning.minimumVerticalSpeedMetersPerSecond +
-                EarthflightTuning.lowAltitudeVerticalHeightSquaredSpeedFactor * height * height
-        )
-        let highAltitudeExcess = max(
-            0,
-            height - EarthflightTuning.highAltitudeVerticalSpeedThresholdMeters
-        )
-        return min(
-            EarthflightTuning.maximumVerticalSpeedMetersPerSecond,
-            lowAltitudeSpeed +
-                EarthflightTuning.highAltitudeExcessSquaredSpeedFactor *
-                highAltitudeExcess * highAltitudeExcess
-        )
     }
 
     /// Applies one frame's displacement, given in the craft's current tangent

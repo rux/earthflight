@@ -40,6 +40,11 @@ nonisolated enum SkyAtmosphere {
     /// height `FlightState` already tracks.
     static let earthRadiusMeters = 6_371_000.0
 
+    /// Factoring (R + h)² − R² avoids subtracting nearly equal squares near the ground.
+    static func horizonDistanceSquared(heightMeters: Double) -> Double {
+        heightMeters * (2 * earthRadiusMeters + heightMeters)
+    }
+
     /// Air density falls by 1/e every scale height. This is the entire
     /// atmosphere model; everything else about the sky is geometry.
     static let densityScaleHeightMeters = 8_500.0
@@ -367,9 +372,9 @@ final class SkyDome {
     /// growing at around 3,000 km, where the whole Earth begins to fit in view
     /// and would otherwise be hidden behind the sky.
     nonisolated static func radiusMeters(ellipsoidHeightMeters: Double) -> Double {
-        let earthRadius = SkyAtmosphere.earthRadiusMeters
-        let eyeRadius = earthRadius + max(ellipsoidHeightMeters, 0)
-        let horizonDistance = (eyeRadius * eyeRadius - earthRadius * earthRadius).squareRoot()
+        let horizonDistance = SkyAtmosphere.horizonDistanceSquared(
+            heightMeters: max(ellipsoidHeightMeters, 0)
+        ).squareRoot()
         return max(Double(EarthflightTuning.skyDomeRadiusMeters), 1.5 * horizonDistance)
     }
 

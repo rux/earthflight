@@ -75,8 +75,8 @@ struct ImmersiveView: View {
                 renderer.renderLocalFromEcef = flightState.renderLocalFromEcef
                 sky.update(
                     renderLocalFromEcef: flightState.renderLocalFromEcef,
-                    renderLocalFromCraftTangent: pose.tangent,
-                    ellipsoidHeightMeters: flightState.ellipsoidHeightMeters,
+                    renderLocalPosition: simd_make_double3(pose.tangent.columns.3),
+                    cartographic: flightState.cartographic,
                     deltaTime: deltaTime
                 )
 

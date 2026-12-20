@@ -399,16 +399,23 @@ final class SkyDome {
 
     func update(
         renderLocalFromEcef: simd_double4x4,
-        renderLocalFromCraftTangent: simd_double4x4,
-        ellipsoidHeightMeters: Double,
+        renderLocalPosition: SIMD3<Double>,
+        cartographic: CesiumCartographic,
         deltaTime: TimeInterval
     ) {
-        // The dome shares the Earth root's rotation but stays centred on the
-        // craft in the current render frame. Its own orientation then points
-        // the gradient's zenith at current geodetic up; see the comment at the
-        // top of this file.
-        entity.position = SIMD3<Float>(simd_make_double3(renderLocalFromCraftTangent.columns.3))
-        let orientation = simd_quatf(rotationOf: renderLocalFromCraftTangent)
+        entity.position = SIMD3<Float>(renderLocalPosition)
+        let ellipsoidHeightMeters = cartographic.ellipsoidHeightMeters
+
+        // Cesium's tangent frame evaluates the ellipsoid normal at the airborne
+        // ECEF position. At lunar distance that tilts the sky by up to 0.19°.
+        // Geodetic latitude gives the normal at the surface directly below us.
+        let latitude = cartographic.latitudeDegrees * .pi / 180
+        let longitude = cartographic.longitudeDegrees * .pi / 180
+        let upEcef = SIMD4<Double>(
+            cos(latitude) * cos(longitude), cos(latitude) * sin(longitude), sin(latitude), 0
+        )
+        let up = simd_make_double3(renderLocalFromEcef * upEcef)
+        let orientation = simd_quatf(from: [0, 1, 0], to: SIMD3<Float>(up))
         entity.orientation = orientation
         applyRadius(ellipsoidHeightMeters: ellipsoidHeightMeters)
         starField.update(

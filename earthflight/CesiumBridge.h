@@ -110,8 +110,8 @@ typedef struct {
 /// Answers one `onPrepareTile`. Deliberately not main-actor: it takes a mutex
 /// and resolves a Cesium promise, both safe from any thread.
 + (void)finishPreparingTile:(uint64_t)tileIdentifier succeeded:(BOOL)succeeded;
-/// The credits for the tiles the last update selected, most used first, which
-/// is the order Google asks for. Empty before the first update.
+/// The credits for the last complete selection, most used first, which
+/// is the order Google asks for. Empty until the first complete selection.
 @property (class, nonatomic, readonly) NSString *attribution NS_SWIFT_UI_ACTOR;
 /// Casts a ray along geodetic down from `ecefPosition` against tiles already
 /// loaded, preferring the most detailed. It loads nothing, so it costs no

@@ -393,7 +393,6 @@ final class SkyDome {
     }
 
     func update(
-        renderLocalPosition: SIMD3<Float>,
         renderLocalFromEcef: simd_double4x4,
         renderLocalFromCraftTangent: simd_double4x4,
         ellipsoidHeightMeters: Double,
@@ -403,7 +402,7 @@ final class SkyDome {
         // craft in the current render frame. Its own orientation then points
         // the gradient's zenith at current geodetic up; see the comment at the
         // top of this file.
-        entity.position = renderLocalPosition
+        entity.position = SIMD3<Float>(simd_make_double3(renderLocalFromCraftTangent.columns.3))
         let orientation = simd_quatf(rotationOf: renderLocalFromCraftTangent)
         entity.orientation = orientation
         applyRadius(ellipsoidHeightMeters: ellipsoidHeightMeters)

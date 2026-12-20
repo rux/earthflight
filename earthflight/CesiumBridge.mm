@@ -479,34 +479,6 @@ void sendWaitingOutRateLimits(
     [task resume];
 }
 
-class AppleAssetAccessor final : public CesiumAsync::IAssetAccessor {
-public:
-    CesiumAsync::Future<std::shared_ptr<CesiumAsync::IAssetRequest>> get(
-        const CesiumAsync::AsyncSystem& asyncSystem, const std::string& url,
-        const std::vector<THeader>& headers) override {
-        return request(asyncSystem, "GET", url, headers, {});
-    }
-
-    CesiumAsync::Future<std::shared_ptr<CesiumAsync::IAssetRequest>> request(
-        const CesiumAsync::AsyncSystem& asyncSystem, const std::string& verb, const std::string& url,
-        const std::vector<THeader>& headers, const std::span<const std::byte>& payload) override {
-        auto promise = asyncSystem.createPromise<std::shared_ptr<CesiumAsync::IAssetRequest>>();
-        auto future = promise.getFuture();
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@(url.c_str())]];
-        request.HTTPMethod = @(verb.c_str());
-        CesiumAsync::HttpHeaders requestHeaders;
-        for (const THeader& header : headers) {
-            [request setValue:@(header.second.c_str()) forHTTPHeaderField:@(header.first.c_str())];
-            requestHeaders.emplace(header.first, header.second);
-        }
-        if (!payload.empty()) request.HTTPBody = [NSData dataWithBytes:payload.data() length:payload.size()];
-        sendWaitingOutRateLimits(request, std::make_shared<AppleAssetRequest>(verb, url, std::move(requestHeaders)), promise, 1);
-        return future;
-    }
-
-    void tick() noexcept override {}
-};
-
 std::string decorateGoogleURL(const std::string& url, NSString *apiKey) {
     @autoreleasepool {
         NSURLComponents *components = [NSURLComponents componentsWithString:@(url.c_str())];
@@ -521,42 +493,41 @@ std::string decorateGoogleURL(const std::string& url, NSString *apiKey) {
     }
 }
 
-/// Adds the API key and the app's bundle ID to every Google tile request.
-/// Child URLs already carry Google's session parameter, which must be
-/// preserved.
 class GoogleAssetAccessor final : public CesiumAsync::IAssetAccessor {
 public:
-    GoogleAssetAccessor(std::shared_ptr<CesiumAsync::IAssetAccessor> accessor, NSString *apiKey)
-        : accessor_(std::move(accessor)), apiKey_([apiKey copy]),
-          bundleIdentifier_(NSBundle.mainBundle.bundleIdentifier.UTF8String) {}
+    explicit GoogleAssetAccessor(NSString *apiKey)
+        : apiKey_([apiKey copy]), bundleIdentifier_(NSBundle.mainBundle.bundleIdentifier.UTF8String) {}
 
     CesiumAsync::Future<std::shared_ptr<CesiumAsync::IAssetRequest>> get(
         const CesiumAsync::AsyncSystem& asyncSystem, const std::string& url,
         const std::vector<THeader>& headers) override {
-        return accessor_->get(asyncSystem, decorateGoogleURL(url, apiKey_), withBundleIdentifier(headers));
+        return request(asyncSystem, "GET", url, headers, {});
     }
 
     CesiumAsync::Future<std::shared_ptr<CesiumAsync::IAssetRequest>> request(
-        const CesiumAsync::AsyncSystem& asyncSystem, const std::string& verb,
-        const std::string& url, const std::vector<THeader>& headers,
-        const std::span<const std::byte>& payload) override {
-        return accessor_->request(asyncSystem, verb, decorateGoogleURL(url, apiKey_), withBundleIdentifier(headers), payload);
+        const CesiumAsync::AsyncSystem& asyncSystem, const std::string& verb, const std::string& url,
+        const std::vector<THeader>& headers, const std::span<const std::byte>& payload) override {
+        auto promise = asyncSystem.createPromise<std::shared_ptr<CesiumAsync::IAssetRequest>>();
+        auto future = promise.getFuture();
+        const std::string decoratedURL = decorateGoogleURL(url, apiKey_);
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@(decoratedURL.c_str())]];
+        request.HTTPMethod = @(verb.c_str());
+        CesiumAsync::HttpHeaders requestHeaders;
+        for (const THeader& header : headers) {
+            [request setValue:@(header.second.c_str()) forHTTPHeaderField:@(header.first.c_str())];
+            requestHeaders.emplace(header.first, header.second);
+        }
+        // Google checks the key's iOS app restriction on root and child requests.
+        [request setValue:@(bundleIdentifier_.c_str()) forHTTPHeaderField:@"X-Ios-Bundle-Identifier"];
+        requestHeaders.emplace("X-Ios-Bundle-Identifier", bundleIdentifier_);
+        if (!payload.empty()) request.HTTPBody = [NSData dataWithBytes:payload.data() length:payload.size()];
+        sendWaitingOutRateLimits(request, std::make_shared<AppleAssetRequest>(verb, decoratedURL, std::move(requestHeaders)), promise, 1);
+        return future;
     }
 
-    void tick() noexcept override { accessor_->tick(); }
+    void tick() noexcept override {}
 
 private:
-    // The key has an iOS application restriction. Google's SDKs send this
-    // header for an app, but a direct REST client must send it itself. Map Tiles
-    // enforces it on root and child requests alike: no header, or the wrong
-    // bundle ID, is 403 PERMISSION_DENIED, which fails every tile for good.
-    // Changing PRODUCT_BUNDLE_IDENTIFIER means changing the key's restriction.
-    std::vector<THeader> withBundleIdentifier(std::vector<THeader> headers) const {
-        headers.emplace_back("X-Ios-Bundle-Identifier", bundleIdentifier_);
-        return headers;
-    }
-
-    std::shared_ptr<CesiumAsync::IAssetAccessor> accessor_;
     NSString *apiKey_;
     std::string bundleIdentifier_;
 };
@@ -843,12 +814,16 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
         NSLog(@"Google Maps API key is empty. Add it to the ignored Secrets.xcconfig.");
         return;
     }
-    CesiumGltfConverters::registerAllConverterTypes();
+    // Old loads can still read these process-wide registries after a session ends.
+    static dispatch_once_t registerConverters;
+    dispatch_once(&registerConverters, ^{
+        CesiumGltfConverters::registerAllConverterTypes();
+    });
 
     const uint64_t number = ++lastSessionNumber;
     auto creditSystem = std::make_shared<CesiumUtility::CreditSystem>();
     const TilesetExternals externals{
-        .pAssetAccessor = std::make_shared<GoogleAssetAccessor>(std::make_shared<AppleAssetAccessor>(), apiKey),
+        .pAssetAccessor = std::make_shared<GoogleAssetAccessor>(apiKey),
         .pPrepareRendererResources = std::make_shared<RendererPreparation>(number),
         .asyncSystem = sharedAsyncSystem(),
         .pCreditSystem = creditSystem,
@@ -936,6 +911,10 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
         [selection addObject:@(identifier)];
     }
 
+    // Keep the previous credits while RealityKit still shows the previous selection.
+    session->tileset->loadTiles();
+    if (!selectionIsComplete) return nil;
+
     // Cesium sorts the current credits by how many visible tiles use each,
     // which is the order Google asks for.
     const CesiumUtility::CreditsSnapshot& snapshot = session->creditSystem->getSnapshot();
@@ -945,8 +924,7 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
         session->attribution += session->creditSystem->getHtml(credit);
     }
 
-    session->tileset->loadTiles();
-    return selectionIsComplete ? selection : nil;
+    return selection;
 }
 
 + (NSString *)attribution {

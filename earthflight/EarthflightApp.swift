@@ -2,6 +2,12 @@ import SwiftUI
 
 @main
 struct EarthflightApp: App {
+    #if DEBUG
+    init() {
+        NSLog("Startup: app init")
+    }
+    #endif
+
     var body: some Scene {
         ImmersiveSpace(id: "EarthflightImmersiveSpace") {
             ImmersiveView()

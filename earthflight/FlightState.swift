@@ -236,10 +236,15 @@ final class FlightState {
         )))
     }
 
-    var renderLocalFromCraft: simd_double4x4 {
+    var renderLocalFromCraft: simd_double4x4 { presentation.craft }
+
+    /// One pose for the Earth, sky and HUD, sampled after flight and rebasing.
+    var presentation: (craft: simd_double4x4, tangent: simd_double4x4, attitude: simd_quatf) {
+        let tangent = renderLocalFromCraftTangent
+        let attitude = orientation
         // Craft-local -> current tangent frame applies the attitude; tangent ->
         // ECEF -> render-local then applies the Earth's curvature, once.
-        renderLocalFromCraftTangent * simd_double4x4(simd_float4x4(orientation))
+        return (tangent * simd_double4x4(simd_float4x4(attitude)), tangent, attitude)
     }
 
     /// Render-local orientation of the craft's current tangent frame, with no

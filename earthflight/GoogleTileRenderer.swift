@@ -47,10 +47,11 @@ final class GoogleTileRenderer {
     /// in between.
     func show(_ selection: Set<UInt64>) {
         assert(selection.allSatisfy { tiles[$0] != nil }, "Cesium selected a tile RealityKit has not built")
-        for tileIdentifier in shownTiles.subtracting(selection) {
+        guard selection != shownTiles else { return }
+        for tileIdentifier in shownTiles where !selection.contains(tileIdentifier) {
             tiles[tileIdentifier]?.container.isEnabled = false
         }
-        for tileIdentifier in selection.subtracting(shownTiles) {
+        for tileIdentifier in selection where !shownTiles.contains(tileIdentifier) {
             tiles[tileIdentifier]?.container.isEnabled = true
         }
         shownTiles = selection
@@ -59,6 +60,11 @@ final class GoogleTileRenderer {
     /// Builds a tile's entities for Cesium, which waits on
     /// `CesiumBridge.finishPreparingTile` before it may select the tile.
     func prepare(tileIdentifier: UInt64, payloads: [CesiumPrimitivePayload]) {
+        #if DEBUG
+        if tiles.isEmpty && tilesBeingPrepared.isEmpty {
+            NSLog("Startup: preparing first terrain tile")
+        }
+        #endif
         tilesBeingPrepared.insert(tileIdentifier)
         Task {
             var primitives: [Primitive] = []

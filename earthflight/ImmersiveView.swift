@@ -31,6 +31,11 @@ struct ImmersiveView: View {
 
     var body: some View {
         RealityView { content, attachments in
+            #if DEBUG
+            NSLog("Startup: scene setup begins")
+            var waitingForHead = true
+            var waitingForTerrain = true
+            #endif
             let renderer = GoogleTileRenderer(renderLocalFromEcef: flightState.renderLocalFromEcef)
             let sky = await SkyDome(ellipsoidHeightMeters: flightState.ellipsoidHeightMeters)
             self.sky = sky
@@ -49,6 +54,9 @@ struct ImmersiveView: View {
             content.add(headUpDisplay.entity)
             addPanels(from: attachments, to: &content)
 
+            #if DEBUG
+            NSLog("Startup: sky and panels ready, starting Cesium")
+            #endif
             CesiumBridge.startTiles(
                 apiKey: Bundle.main.googleMapsAPIKey,
                 settings: Self.tileSelectionSettings,
@@ -91,17 +99,17 @@ struct ImmersiveView: View {
 
                 // Draw what that left. Double until the last moment; RealityKit
                 // takes Float.
+                let pose = flightState.presentation
                 let worldFromRenderLocal = simd_float4x4(FlightState.worldFromRenderLocal(
                     worldFromCraftAtLaunch: worldFromCraftAtLaunch,
-                    renderLocalFromCraft: flightState.renderLocalFromCraft,
+                    renderLocalFromCraft: pose.craft,
                     worldScale: giantMode.worldScale
                 ))
                 renderer.earthRoot.transform = Transform(matrix: worldFromRenderLocal)
                 renderer.renderLocalFromEcef = flightState.renderLocalFromEcef
                 sky.update(
-                    renderLocalPosition: SIMD3<Float>(flightState.renderLocalPosition),
                     renderLocalFromEcef: flightState.renderLocalFromEcef,
-                    renderLocalFromCraftTangent: flightState.renderLocalFromCraftTangent,
+                    renderLocalFromCraftTangent: pose.tangent,
                     ellipsoidHeightMeters: flightState.ellipsoidHeightMeters,
                     deltaTime: deltaTime
                 )
@@ -115,7 +123,7 @@ struct ImmersiveView: View {
                 // The speed curve's height is the smoothed one, so the marks do
                 // not jump in depth each time the ground is measured.
                 headUpDisplay.update(
-                    craftOrientation: flightState.orientation,
+                    craftOrientation: pose.attitude,
                     groundDistanceHeightMeters: flightState.speedReferenceHeightMeters,
                     altimeterHeightMeters: flightState.heightAboveMeasuredGroundMeters,
                     headWorldPosition: worldFromHead.map { simd_make_float3($0.columns.3) },
@@ -143,6 +151,12 @@ struct ImmersiveView: View {
                 guard let worldFromHead else {
                     return
                 }
+                #if DEBUG
+                if waitingForHead {
+                    waitingForHead = false
+                    NSLog("Startup: first tracked frame")
+                }
+                #endif
                 let ecefFromHead = flightState.ecefFromRenderLocal *
                     simd_double4x4(worldFromRenderLocal.inverse * worldFromHead)
                 // The head looks down its own -Z with +Y up. The bridge
@@ -153,11 +167,17 @@ struct ImmersiveView: View {
                     up: simd_make_double3(ecefFromHead.columns.1),
                     deltaTime: deltaTime
                 ) {
-                    renderer.show(Set(selection.map(\.uint64Value)))
-                }
-                let currentAttribution = CesiumBridge.attribution
-                if currentAttribution != attribution {
-                    attribution = currentAttribution
+                    renderer.show(Set(selection.lazy.map(\.uint64Value)))
+                    #if DEBUG
+                    if waitingForTerrain && !selection.isEmpty {
+                        waitingForTerrain = false
+                        NSLog("Startup: first terrain selection shown")
+                    }
+                    #endif
+                    let currentAttribution = CesiumBridge.attribution
+                    if currentAttribution != attribution {
+                        attribution = currentAttribution
+                    }
                 }
             }
         } attachments: {

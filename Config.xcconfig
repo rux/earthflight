@@ -8,12 +8,12 @@ XROS_DEPLOYMENT_TARGET = 27.3
 CESIUM_LDFLAGS = -lCesium3DTilesSelection -lCesiumGltfConverters -lCesium3DTiles -lCesiumTilesetJsonReader \
     -lCesiumTilesetJson -lCesiumGltfContent -lCesiumGltfReader -lCesiumGltf \
     -lCesiumImage -lCesiumGeometry -lCesiumGeospatial -lCesiumAsync \
-    -lCesiumUtility -lCesiumCurl -lcurl -lssl \
+    -lCesiumUtility -lssl \
     -lcrypto -lz -lCesiumJsonReader -lCesiumQuantizedMeshTerrain \
     -lCesiumRasterOverlays -lCesiumVectorData -ls2 -lfmt \
     -lasync++ -lada -lwebp -lwebpdecoder \
     -lspdlog -lktx -lturbojpeg -lzstd \
-    -lEarthflightAbseil -lspz -ldraco -lmeshoptimizer \
+    -lEarthflightAbseil -ldraco -lmeshoptimizer \
     -llibmodpbase64
 
 GOOGLE_MAPS_API_KEY =

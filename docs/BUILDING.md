@@ -59,6 +59,10 @@ The script is the single source of truth for CMake options; do not duplicate the
 
 **The patches.** Cesium Native and vcpkg treat iOS as the only Apple platform without JIT. The patches extend that to visionOS: asmjit is left out, blend2d's `jit` feature is disabled, and OpenSSL is built for `darwin64-arm64` with `no-asm`.
 
+**Tile request order.** The Cesium patch adds a distance weight to the existing priority calculation within each load group. Change `tileLoadPriorityDistanceWeight` in `EarthflightTuning.swift` to adjust it without rebuilding Cesium. The queue also favours tiles along the next `tileLoadLookAheadSeconds` of craft motion. Set both values to zero to restore upstream ordering.
+
+**Unused native features.** Earthflight uses URLSession for Google requests and renders triangle meshes. The build disables CesiumCurl and the SPZ Gaussian splat decoder. The Cesium patch also excludes curl from the visionOS vcpkg manifest because the CMake switch alone still installs it. Keep OpenSSL for s2geometry.
+
 **The deployment target.** vcpkg's `arm64-visionos` triplet sets none, so its libraries would target whatever SDK is installed and the app's linker would warn once per object file. The script writes an overlay triplet under `build/vcpkg-triplets` that adds the target from `Config.xcconfig`. Setting one exposes a vcpkg bug, which the vcpkg patch also fixes: CMake writes visionOS's deployment flag as a template, `--target=<ARCH>-apple-xros<VERSION_MIN>`, and vcpkg passed it to make-based ports such as OpenSSL unexpanded.
 
 **Why Abseil is merged.** s2geometry, which `CesiumGeospatial` depends on, pulls in 91 separate Abseil archives with a dense web of dependencies between them. Apple's linker makes one left-to-right pass over static archives, so no hand-written link order is reliable. One merged archive avoids the problem, and the app links it with `-lEarthflightAbseil` in the shared `CESIUM_LDFLAGS` setting in `Config.xcconfig`. The script regenerates it on every run; never copy or edit it by hand.

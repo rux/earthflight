@@ -116,6 +116,18 @@ nonisolated enum EarthflightTuning {
     // of the detail. Cesium's default.
     static let loadingDescendantLimit: UInt32 = 20
 
+    // Unitless minimum distance weight in the load queue. Zero restores
+    // Cesium's original priority, where tiles straight ahead score zero at any distance.
+    static let tileLoadPriorityDistanceWeight: Double = 0.25
+
+    // Seconds of craft travel to favour in the existing tile queue. Zero
+    // disables prediction. Slower flight naturally shortens the distance.
+    static let tileLoadLookAheadSeconds: Double = 1.0
+
+    // Seconds to keep the last complete view during a handoff before showing
+    // the ready tiles in the new view, so a slow load cannot freeze a turn.
+    static let maximumTileSelectionHoldSeconds: Double = 0.5
+
     // Tile requests in flight at once. This limits loading, not what is shown
     // or cached. Google's rate limit is the real ceiling: from 10 upwards it
     // answered HTTP 429, and at 8 it did not. Cesium's default of 20 knows

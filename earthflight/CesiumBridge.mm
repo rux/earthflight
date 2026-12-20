@@ -35,12 +35,12 @@
 #include <glm/trigonometric.hpp>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <spdlog/sinks/callback_sink.h>
 #include <type_traits>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 using namespace Cesium3DTilesSelection;
 
@@ -577,10 +577,24 @@ CesiumAsync::AsyncSystem& sharedAsyncSystem() {
     return asyncSystem;
 }
 
+/// A tile Cesium is waiting on while RealityKit builds it.
+struct PendingPreparation {
+    TileLoadResult result;
+    CesiumAsync::Promise<TileLoadResultAndRenderResources> promise;
+};
+
 /// Everything belonging to the running session. Main thread only.
 struct Session {
     uint64_t number;
+    std::unordered_map<uint64_t, PendingPreparation> pending;
     std::unique_ptr<Tileset> tileset;
+    // Release these references before the tileset is destroyed.
+    std::vector<Tile::ConstPointer> displayedTiles;
+    double maximumHoldSeconds;
+    double incompleteSeconds = 0;
+#if DEBUG
+    size_t failedTiles = 0;
+#endif
     std::shared_ptr<CesiumUtility::CreditSystem> creditSystem;
     std::string attribution;
     glm::dvec2 viewportSize;
@@ -622,15 +636,6 @@ uint64_t tileIdentifier(const void *resources) {
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(resources));
 }
 
-/// A tile Cesium is waiting on while RealityKit builds it.
-struct PendingPreparation {
-    TileLoadResult result;
-    CesiumAsync::Promise<TileLoadResultAndRenderResources> promise;
-};
-
-std::mutex pendingPreparationsMutex;
-std::unordered_map<uint64_t, PendingPreparation> pendingPreparations;
-
 void resolvePreparation(PendingPreparation&& pending, uint64_t identifier, bool succeeded) {
     if (!succeeded) {
         pending.result.state = TileLoadResultState::Failed;
@@ -638,17 +643,6 @@ void resolvePreparation(PendingPreparation&& pending, uint64_t identifier, bool 
     pending.promise.resolve({
         std::move(pending.result),
         succeeded ? renderResources(identifier) : nullptr});
-}
-
-void finishPreparation(uint64_t identifier, bool succeeded) {
-    std::optional<PendingPreparation> pending;
-    {
-        std::lock_guard<std::mutex> lock(pendingPreparationsMutex);
-        auto node = pendingPreparations.extract(identifier);
-        if (node.empty()) return;
-        pending.emplace(std::move(node.mapped()));
-    }
-    resolvePreparation(std::move(*pending), identifier, succeeded);
 }
 
 /// Builds RealityKit's copy of each tile before Cesium may select it. Cesium
@@ -680,18 +674,17 @@ public:
 
         auto promise = asyncSystem.createPromise<TileLoadResultAndRenderResources>();
         auto future = promise.getFuture();
-        {
-            std::lock_guard<std::mutex> lock(pendingPreparationsMutex);
-            pendingPreparations.emplace(identifier, PendingPreparation{std::move(result), promise});
-        }
+        // The block carries the model to the main queue without copying it.
+        __block PendingPreparation pending{std::move(result), promise};
         const uint64_t sessionNumber = sessionNumber_;
         dispatch_async(dispatch_get_main_queue(), ^{
             // A stopped tileset finishes its last loads after its session has
             // gone. That work must not reach a later session's renderer.
             if (session && session->number == sessionNumber) {
+                session->pending.emplace(identifier, std::move(pending));
                 session->prepareTile(identifier, payloads);
             } else {
-                finishPreparation(identifier, false);
+                resolvePreparation(std::move(pending), identifier, false);
             }
         });
         return future;
@@ -836,6 +829,7 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
     options.loadingDescendantLimit = settings.loadingDescendantLimit;
     options.maximumSimultaneousTileLoads = settings.maximumSimultaneousTileLoads;
     options.maximumCachedBytes = settings.maximumCachedBytes;
+    options.loadPriorityDistanceWeight = settings.loadPriorityDistanceWeight;
     // Only what is selected is loaded: no ancestors or siblings ahead of need.
     options.preloadAncestors = false;
     options.preloadSiblings = false;
@@ -846,6 +840,7 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
     session = Session{
         .number = number,
         .tileset = std::make_unique<Tileset>(externals, "https://tile.googleapis.com/v1/3dtiles/root.json", options),
+        .maximumHoldSeconds = settings.maximumHoldSeconds,
         .creditSystem = creditSystem,
         .viewportSize = viewportSizeInHeadsetPixels(settings),
         .horizontalFieldOfViewRadians = glm::radians(settings.horizontalFieldOfViewDegrees),
@@ -858,6 +853,7 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
 + (nullable NSArray<NSNumber *> *)updateTilesWithCameraPosition:(simd_double3)ecefPosition
                                                       direction:(simd_double3)ecefDirection
                                                              up:(simd_double3)ecefUp
+                                                      lookAhead:(simd_double3)ecefLookAhead
                                                       deltaTime:(double)deltaTime {
     sharedAsyncSystem().dispatchMainThreadTasks();
     if (!session) return nil;
@@ -877,6 +873,7 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
         session->viewportSize,
         session->horizontalFieldOfViewRadians,
         session->verticalFieldOfViewRadians);
+    session->tileset->getOptions().loadPriorityLookAhead = glmVectorFromSimd(ecefLookAhead);
     const ViewUpdateResult& result = session->tileset->updateViewGroup(
         session->tileset->getDefaultViewGroup(),
         {view},
@@ -885,11 +882,17 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
     NSMutableArray<NSNumber *> *selection =
         [NSMutableArray arrayWithCapacity:result.tilesToRenderThisFrame.size()];
     bool selectionIsComplete = true;
+#if DEBUG
+    size_t failedTiles = 0;
+#endif
     for (const Tile::ConstPointer& tile : result.tilesToRenderThisFrame) {
         switch (tile->getState()) {
             case TileLoadState::Done:
                 break;
             case TileLoadState::Failed:
+#if DEBUG
+                ++failedTiles;
+#endif
                 // Cesium selects a failed tile as if it were empty and does not
                 // retry it while it stays selected. Waiting for it would hold
                 // back every other change for as long as it is in view; leaving
@@ -911,9 +914,31 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
         [selection addObject:@(identifier)];
     }
 
-    // Keep the previous credits while RealityKit still shows the previous selection.
+    // A single unfinished branch must not leave the entire scene facing the
+    // old direction. Once the grace period expires, publish each ready subset
+    // until a complete frame resets the clock. Never mix two selections.
+    const double previous = session->incompleteSeconds;
+    session->incompleteSeconds = selectionIsComplete ? 0 : previous + deltaTime;
+    const bool recovering = !selectionIsComplete &&
+        session->incompleteSeconds >= session->maximumHoldSeconds;
+#if DEBUG
+    if (recovering != (previous > 0 && previous >= session->maximumHoldSeconds) ||
+        failedTiles != session->failedTiles) {
+        NSLog(@"Terrain: incomplete %.2f s, complete %d, drawable %lu/%zu, failed %zu, pending %zu, queues %d/%d, cache %lld MiB",
+              std::max(previous, session->incompleteSeconds), selectionIsComplete,
+              (unsigned long)selection.count, result.tilesToRenderThisFrame.size(),
+              failedTiles, session->pending.size(), result.workerThreadTileLoadQueueLength,
+              result.mainThreadTileLoadQueueLength, session->tileset->getTotalDataBytes() / 1048576);
+    }
+    session->failedTiles = failedTiles;
+#endif
+
+    // Keep exactly the published view alive across cache eviction, including
+    // when a turn briefly leaves no drawable replacement at all.
+    const bool publish = selectionIsComplete || (recovering && selection.count > 0);
+    if (publish) session->displayedTiles = result.tilesToRenderThisFrame;
     session->tileset->loadTiles();
-    if (!selectionIsComplete) return nil;
+    if (!publish) return nil;
 
     // Cesium sorts the current credits by how many visible tiles use each,
     // which is the order Google asks for.
@@ -956,29 +981,22 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
 }
 
 + (void)finishPreparingTile:(uint64_t)tileIdentifier succeeded:(BOOL)succeeded {
-    finishPreparation(tileIdentifier, succeeded);
+    if (!session) return;
+    // Extract first so a continuation cannot settle the same promise twice.
+    auto node = session->pending.extract(tileIdentifier);
+    if (!node.empty()) resolvePreparation(std::move(node.mapped()), tileIdentifier, succeeded);
 }
 
 + (void)stopTiles {
     if (!session) return;
 
-    // Settle every promise this bridge made. A `finishPreparingTile` that
-    // arrives later for one of these finds nothing and does nothing.
-    std::unordered_map<uint64_t, PendingPreparation> abandoned;
-    {
-        std::lock_guard<std::mutex> lock(pendingPreparationsMutex);
-        abandoned.swap(pendingPreparations);
-    }
-    for (auto& [identifier, pending] : abandoned) {
+    // Detach before resolving promises or destroying the tileset. Late worker
+    // deliveries fail their session check and settle their own promises.
+    Session stopped = std::move(*session);
+    session.reset();
+    for (auto& [identifier, pending] : stopped.pending) {
         resolvePreparation(std::move(pending), identifier, false);
     }
-
-    // End the session before destroying its tileset, so nothing the
-    // destruction schedules can reach Swift. Loads still in flight finish
-    // later through the shared task system and are discarded.
-    std::unique_ptr<Tileset> tileset = std::move(session->tileset);
-    session.reset();
-    tileset.reset();
 }
 
 + (NSString *)decoratedGoogleURLForTesting:(NSString *)url apiKey:(NSString *)apiKey {

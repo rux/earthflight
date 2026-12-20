@@ -4,9 +4,8 @@ import Metal
 import simd
 
 /// Cesium's tiles as RealityKit entities. A tile is built while Cesium waits,
-/// then kept hidden until Cesium selects it. Each selection is shown in one
-/// step, and Cesium reports one only once every tile in it is ready, so two
-/// levels of detail never overlap and a half-loaded area never opens a hole.
+/// then kept hidden until Cesium selects it. Each published set replaces the
+/// previous one in a single step, including during recovery from a stalled load.
 @MainActor
 final class GoogleTileRenderer {
     let earthRoot = Entity()
@@ -23,9 +22,9 @@ final class GoogleTileRenderer {
     }
 
     private var tiles: [UInt64: Tile] = [:]
-    /// Tiles whose RealityKit resources are still being built. A tile freed in
-    /// the meantime leaves this set and must not be installed afterwards.
-    private var tilesBeingPrepared: Set<UInt64> = []
+    #if DEBUG
+    private var loggedFirstPreparation = false
+    #endif
     private var shownTiles: Set<UInt64> = []
 
     /// The floating render frame every tile is placed in. Assign it every
@@ -61,27 +60,26 @@ final class GoogleTileRenderer {
     /// `CesiumBridge.finishPreparingTile` before it may select the tile.
     func prepare(tileIdentifier: UInt64, payloads: [CesiumPrimitivePayload]) {
         #if DEBUG
-        if tiles.isEmpty && tilesBeingPrepared.isEmpty {
+        if !loggedFirstPreparation {
+            loggedFirstPreparation = true
             NSLog("Startup: preparing first terrain tile")
         }
         #endif
-        tilesBeingPrepared.insert(tileIdentifier)
-        Task {
+        // Cesium only receives the ID on success. Until then only session
+        // shutdown can abandon this work, and the bridge settles it there.
+        Task { [weak self] in
             var primitives: [Primitive] = []
             do {
                 for payload in payloads {
+                    guard self != nil else { return }
                     primitives.append(try await Self.makePrimitive(from: payload))
                 }
             } catch {
                 print("Google tile \(tileIdentifier) skipped: \(error)")
-            }
-            // A tile with a primitive missing would cover its ground only in
-            // part, so that counts as failure, as does a tile freed meanwhile.
-            guard tilesBeingPrepared.remove(tileIdentifier) != nil,
-                  primitives.count == payloads.count else {
                 CesiumBridge.finishPreparingTile(tileIdentifier, succeeded: false)
                 return
             }
+            guard let self else { return }
             let container = Entity()
             container.isEnabled = false
             for primitive in primitives {
@@ -97,7 +95,6 @@ final class GoogleTileRenderer {
     }
 
     func remove(tileIdentifier: UInt64) {
-        tilesBeingPrepared.remove(tileIdentifier)
         shownTiles.remove(tileIdentifier)
         tiles.removeValue(forKey: tileIdentifier)?.container.removeFromParent()
     }

@@ -75,6 +75,7 @@ struct ImmersiveView: View {
 
                 // Fly. A jump takes the place of a frame of flight, and flight
                 // waits while one is being spoken and looked up.
+                var tileLookAhead = SIMD3<Double>.zero
                 if let destination = jumpTo.takePendingDestination() {
                     flightState.jump(
                         longitudeDegrees: destination.longitudeDegrees,
@@ -83,7 +84,14 @@ struct ImmersiveView: View {
                         heightAboveGroundMeters: EarthflightTuning.jumpHeightAboveGroundMeters
                     )
                 } else if !jumpTo.isActive {
+                    // Measure actual craft movement in ECEF. Head turns, jumps and
+                    // floating-origin changes must never count as travel.
+                    let start = flightState.craftEcefPosition
                     flightState.advance(input: gamepad.currentInput(), deltaTime: deltaTime)
+                    if deltaTime > 0 {
+                        tileLookAhead = (flightState.craftEcefPosition - start) *
+                            (EarthflightTuning.tileLoadLookAheadSeconds / deltaTime)
+                    }
                     flightState.rebaseIfNeeded()
                 }
                 secondsUntilGroundMeasurement -= deltaTime
@@ -165,6 +173,7 @@ struct ImmersiveView: View {
                     cameraPosition: simd_make_double3(ecefFromHead.columns.3),
                     direction: -simd_make_double3(ecefFromHead.columns.2),
                     up: simd_make_double3(ecefFromHead.columns.1),
+                    lookAhead: tileLookAhead,
                     deltaTime: deltaTime
                 ) {
                     renderer.show(Set(selection.lazy.map(\.uint64Value)))
@@ -294,7 +303,9 @@ struct ImmersiveView: View {
             forbidHoles: EarthflightTuning.forbidTileHoles,
             loadingDescendantLimit: EarthflightTuning.loadingDescendantLimit,
             maximumSimultaneousTileLoads: EarthflightTuning.maximumSimultaneousTileLoads,
-            maximumCachedBytes: EarthflightTuning.maximumCachedBytes
+            maximumCachedBytes: EarthflightTuning.maximumCachedBytes,
+            loadPriorityDistanceWeight: EarthflightTuning.tileLoadPriorityDistanceWeight,
+            maximumHoldSeconds: EarthflightTuning.maximumTileSelectionHoldSeconds
         )
     }
 

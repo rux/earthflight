@@ -90,14 +90,21 @@ final class JumpTo {
         phase = .preparingSpeech
         operationTask = Task {
             do {
+                try Task.checkCancellation()
                 let query = try await captureTranscript()
+                try Task.checkCancellation()
                 transcript = query
                 phase = .searching
                 let item = try await firstMapItem(for: query)
+                try Task.checkCancellation()
                 phase = .resolvingElevation
-                pendingDestination = try await resolveDestination(from: item, query: query)
+                let destination = try await resolveDestination(from: item, query: query)
+                try Task.checkCancellation()
+                pendingDestination = destination
                 phase = .readyToJump
             } catch {
+                // cancel() already cleared this operation. A newer jump may own the card.
+                guard !Task.isCancelled else { return }
                 if !(error is CancellationError) {
                     print("Jump To failed: \(error)")
                 }
@@ -119,7 +126,6 @@ final class JumpTo {
     /// it jumps, so that is when the arrival card starts counting.
     func takePendingDestination() -> Destination? {
         guard let destination = pendingDestination else { return nil }
-        pendingDestination = nil
         finish()
         showArrival(at: destination.place)
         return destination
@@ -149,6 +155,7 @@ final class JumpTo {
             throw JumpError.microphoneOrSpeechPermissionDenied
         }
 
+        try Task.checkCancellation()
         let preferredLocale = Locale(identifier: "en-GB")
         guard let recognizer = SFSpeechRecognizer(locale: preferredLocale) ??
             SFSpeechRecognizer(locale: .current) else {
@@ -201,9 +208,6 @@ final class JumpTo {
                 request.append(buffer)
             }
         }
-        audioEngine.prepare()
-        try audioEngine.start()
-        phase = .listening
         defer {
             recognitionTask.cancel()
             inputNode.removeTap(onBus: 0)
@@ -214,6 +218,10 @@ final class JumpTo {
             audioAppend.cancel()
             request.endAudio()
         }
+
+        audioEngine.prepare()
+        try audioEngine.start()
+        phase = .listening
 
         // Each racer is a plain call into a main-actor method rather than a
         // `@MainActor` closure. Swift 6.4's region-isolation checker cannot
@@ -263,6 +271,7 @@ final class JumpTo {
         from results: AsyncThrowingStream<String, Error>
     ) async throws -> String {
         for try await text in results {
+            try Task.checkCancellation()
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             transcript = trimmed

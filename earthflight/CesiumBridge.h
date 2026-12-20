@@ -46,6 +46,8 @@ typedef struct {
     uint32_t loadingDescendantLimit;
     uint32_t maximumSimultaneousTileLoads;
     int64_t maximumCachedBytes;
+    double loadPriorityDistanceWeight;
+    double maximumHoldSeconds;
 } CesiumTileSelectionSettings;
 
 /// The first surface straight below a point, and how coarse the tile it was
@@ -97,21 +99,20 @@ typedef struct {
     NS_SWIFT_NAME(startTiles(apiKey:settings:onPrepareTile:onTileFreed:)) NS_SWIFT_UI_ACTOR;
 /// Selects tiles for one frame and starts whatever loads that needs. The camera
 /// is the wearer's head in ECEF; direction and up need not be unit length or
-/// exactly perpendicular.
+/// exactly perpendicular. Look-ahead is an ECEF displacement in metres for load order only.
 ///
-/// Returns the identifiers of every tile to draw, or nil while any selected
-/// tile is still loading: until then the previous selection is the one without
-/// holes in it.
+/// Returns nil to keep the previous view during a short handoff. If loading
+/// stalls, returns the ready part of the current selection as it fills in.
 + (nullable NSArray<NSNumber *> *)updateTilesWithCameraPosition:(simd_double3)ecefPosition
                                                       direction:(simd_double3)ecefDirection
                                                              up:(simd_double3)ecefUp
+                                                      lookAhead:(simd_double3)ecefLookAhead
                                                       deltaTime:(double)deltaTime
-    NS_SWIFT_NAME(updateTiles(cameraPosition:direction:up:deltaTime:)) NS_SWIFT_UI_ACTOR;
-/// Answers one `onPrepareTile`. Deliberately not main-actor: it takes a mutex
-/// and resolves a Cesium promise, both safe from any thread.
-+ (void)finishPreparingTile:(uint64_t)tileIdentifier succeeded:(BOOL)succeeded;
-/// The credits for the last complete selection, most used first, which
-/// is the order Google asks for. Empty until the first complete selection.
+    NS_SWIFT_NAME(updateTiles(cameraPosition:direction:up:lookAhead:deltaTime:)) NS_SWIFT_UI_ACTOR;
+/// Answers one `onPrepareTile`. The session owns pending preparations on the main queue.
++ (void)finishPreparingTile:(uint64_t)tileIdentifier succeeded:(BOOL)succeeded NS_SWIFT_UI_ACTOR;
+/// The credits for the last published selection, most used first, which
+/// is the order Google asks for. Empty until the first published selection.
 @property (class, nonatomic, readonly) NSString *attribution NS_SWIFT_UI_ACTOR;
 /// Casts a ray along geodetic down from `ecefPosition` against tiles already
 /// loaded, preferring the most detailed. It loads nothing, so it costs no

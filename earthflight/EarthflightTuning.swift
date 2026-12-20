@@ -79,7 +79,7 @@ nonisolated enum EarthflightTuning {
 
     // MARK: - Jump To
 
-    static let jumpHeightAboveGroundMeters: Double = 1_000
+    static let jumpHeightAboveGroundMeters: Double = 500
 
     // How long the Jump To card names the place a jump arrived at. Flight
     // carries on while it shows, and `+` starts another jump straight away.
@@ -97,7 +97,7 @@ nonisolated enum EarthflightTuning {
     // this many headset pixels. Lower is sharper and loads more: each halving
     // refines everything about one level further, roughly four times the
     // tiles. Cesium's own default is 16.
-    static let maximumScreenSpaceErrorHeadsetPixels: Double = 42.5
+    static let maximumScreenSpaceErrorHeadsetPixels: Double = 40
 
     // What turns the figure above into an angle. The original M2 Vision Pro
     // shows about 34 pixels per degree. A fact about the device, not taste.

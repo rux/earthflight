@@ -1,7 +1,7 @@
 # Cesium Native for visionOS
 
-`cesium-native` is pinned as a Git submodule at upstream v0.64.0 commit
-`80a22ff4337c5b7057cff53d0055045c15c6d350`. `vcpkg` is pinned at the
+`cesium-native` is pinned as a Git submodule at upstream v0.67.0 commit
+`5b6c33be40fa2e24dc4b4d85efc3a15b109c7c41`. `vcpkg` is pinned at the
 manifest baseline commit `56bb2411609227288b70117ead2c47585ba07713`.
 
 Install current CMake and Ninja, then build the physical visionOS arm64 static

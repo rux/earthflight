@@ -1,8 +1,8 @@
 #import "CesiumBridge.h"
 
-#include <Cesium3DTilesSelection/BoundingVolume.h>
+#include <Cesium3DTiles/BoundingVolume.h>
 #include <Cesium3DTilesSelection/IPrepareRendererResources.h>
-#include <Cesium3DTilesContent/registerAllTileContentTypes.h>
+#include <CesiumGltfConverters/registerAllConverterTypes.h>
 #include <Cesium3DTilesSelection/Tileset.h>
 #include <Cesium3DTilesSelection/TilesetExternals.h>
 #include <Cesium3DTilesSelection/TileContent.h>
@@ -769,7 +769,7 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
     // A box wholly above the ray's origin is missed too, since the ray only
     // runs forward.
     const CesiumGeometry::OrientedBoundingBox box =
-        getOrientedBoundingBoxFromBoundingVolume(tile.getBoundingVolume());
+        Cesium3DTiles::getOrientedBoundingBoxFromBoundingVolume(tile.getBoundingVolume());
     if (!CesiumGeometry::IntersectionTests::rayOBBParametric(ray, box)) return std::nullopt;
 
     std::optional<GroundHit> nearest;
@@ -843,7 +843,7 @@ std::optional<GroundHit> nearestLoadedGroundHit(const Tile& tile, const CesiumGe
         NSLog(@"Google Maps API key is empty. Add it to the ignored Secrets.xcconfig.");
         return;
     }
-    Cesium3DTilesContent::registerAllTileContentTypes();
+    CesiumGltfConverters::registerAllConverterTypes();
 
     const uint64_t number = ++lastSessionNumber;
     auto creditSystem = std::make_shared<CesiumUtility::CreditSystem>();

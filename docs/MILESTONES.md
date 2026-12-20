@@ -33,12 +33,3 @@ between two adjacent tiles at different levels of detail. It is a geometric seam
 not a texture or readiness problem, and it is low priority. GOTCHAS.md explains
 what it is not, and how to look at it without reviving something that was already
 rejected.
-
-## Possible next things, if the owner asks
-
-* Fade the horizon bar out with altitude, the way the sky and stars already fade
-  with air mass. Local horizontal stays well defined at any height, but at
-  1,000 km the true horizon is 30 degrees below the bar and the mark means less.
-  `StarField.visibility` is the pattern to copy.
-
-Do not start any of these because the change in hand makes it convenient.

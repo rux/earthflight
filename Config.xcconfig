@@ -2,7 +2,19 @@
 // native libraries alike: scripts/build-cesium-visionos.sh reads it from here.
 // Raise it with each new stable visionOS, then rebuild the native libraries as
 // the build's toolchain check asks.
-XROS_DEPLOYMENT_TARGET = 27.2
+XROS_DEPLOYMENT_TARGET = 27.3
+
+// Static libraries for the app target in both build configurations.
+CESIUM_LDFLAGS = -lCesium3DTilesSelection -lCesiumGltfConverters -lCesium3DTiles -lCesiumTilesetJsonReader \
+    -lCesiumTilesetJson -lCesiumGltfContent -lCesiumGltfReader -lCesiumGltf \
+    -lCesiumImage -lCesiumGeometry -lCesiumGeospatial -lCesiumAsync \
+    -lCesiumUtility -lCesiumCurl -lcurl -lssl \
+    -lcrypto -lz -lCesiumJsonReader -lCesiumQuantizedMeshTerrain \
+    -lCesiumRasterOverlays -lCesiumVectorData -ls2 -lfmt \
+    -lasync++ -lada -lwebp -lwebpdecoder \
+    -lspdlog -lktx -lturbojpeg -lzstd \
+    -lEarthflightAbseil -lspz -ldraco -lmeshoptimizer \
+    -llibmodpbase64
 
 GOOGLE_MAPS_API_KEY =
 

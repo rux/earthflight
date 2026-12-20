@@ -114,6 +114,7 @@ final class FlightState {
     /// The latest ground level below the craft: from the tiles under it, from
     /// Jump To's elevation, or at launch a fixed height below it.
     private var measuredGroundEllipsoidHeightMeters: Double
+    private var secondsUntilGroundMeasurement = 0.0
 
     /// Ground level for the speed curve. It follows the measured ground over
     /// `groundReferenceFollowSeconds` rather than stepping to it, so a change
@@ -312,7 +313,12 @@ final class FlightState {
     /// after a jump the only tiles under the craft can be continent-sized, and
     /// one of those would undo the jump's own elevation. A rejected measurement
     /// leaves the last one standing.
-    func measureGround(_ ground: CesiumGroundSample) {
+    func measureGroundIfDue(deltaTime: TimeInterval) {
+        secondsUntilGroundMeasurement -= deltaTime
+        guard secondsUntilGroundMeasurement <= 0 else { return }
+        secondsUntilGroundMeasurement = EarthflightTuning.groundMeasurementIntervalSeconds
+        let ground = CesiumBridge.groundBelow(ecefPosition: craftEcefPosition)
+
         guard ground.ellipsoidHeightMeters.isFinite, ground.geometricErrorMeters.isFinite else {
             return
         }

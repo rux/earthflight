@@ -23,7 +23,9 @@ final class GoogleTileRenderer {
 
     private var tiles: [UInt64: Tile] = [:]
     #if DEBUG
+    private var waitingForHead = true
     private var loggedFirstPreparation = false
+    private var waitingForTerrain = true
     #endif
     private var shownTiles: Set<UInt64> = []
 
@@ -42,9 +44,61 @@ final class GoogleTileRenderer {
         self.renderLocalFromEcef = renderLocalFromEcef
     }
 
+    func startTiles() {
+        let settings = CesiumTileSelectionSettings(
+            maximumScreenSpaceErrorHeadsetPixels: EarthflightTuning.maximumScreenSpaceErrorHeadsetPixels,
+            headsetPixelsPerDegree: EarthflightTuning.headsetPixelsPerDegree,
+            horizontalFieldOfViewDegrees: EarthflightTuning.tileSelectionHorizontalFieldOfViewDegrees,
+            verticalFieldOfViewDegrees: EarthflightTuning.tileSelectionVerticalFieldOfViewDegrees,
+            forbidHoles: EarthflightTuning.forbidTileHoles,
+            loadingDescendantLimit: EarthflightTuning.loadingDescendantLimit,
+            maximumSimultaneousTileLoads: EarthflightTuning.maximumSimultaneousTileLoads,
+            maximumCachedBytes: EarthflightTuning.maximumCachedBytes,
+            loadPriorityDistanceWeight: EarthflightTuning.tileLoadPriorityDistanceWeight,
+            maximumHoldSeconds: EarthflightTuning.maximumTileSelectionHoldSeconds
+        )
+        CesiumBridge.startTiles(
+            apiKey: Bundle.main.googleMapsAPIKey,
+            settings: settings,
+            onPrepareTile: prepare(tileIdentifier:payloads:),
+            onTileFreed: remove(tileIdentifier:)
+        )
+    }
+
+    /// Publish tiles and their credits together. A nil selection keeps both unchanged.
+    func updateTiles(
+        ecefFromHead: simd_double4x4,
+        lookAhead: SIMD3<Double>,
+        deltaTime: TimeInterval
+    ) -> String? {
+        #if DEBUG
+        if waitingForHead {
+            waitingForHead = false
+            NSLog("Startup: first tracked frame")
+        }
+        #endif
+        // The head looks down -Z with +Y up. Normalising in the bridge also
+        // removes giant mode's scale from both directions.
+        guard let selection = CesiumBridge.updateTiles(
+            cameraPosition: simd_make_double3(ecefFromHead.columns.3),
+            direction: -simd_make_double3(ecefFromHead.columns.2),
+            up: simd_make_double3(ecefFromHead.columns.1),
+            lookAhead: lookAhead,
+            deltaTime: deltaTime
+        ) else { return nil }
+        show(Set(selection.lazy.map(\.uint64Value)))
+        #if DEBUG
+        if waitingForTerrain && !selection.isEmpty {
+            waitingForTerrain = false
+            NSLog("Startup: first terrain selection shown")
+        }
+        #endif
+        return CesiumBridge.attribution
+    }
+
     /// Shows exactly the selected tiles, as one main-actor change with nothing
     /// in between.
-    func show(_ selection: Set<UInt64>) {
+    private func show(_ selection: Set<UInt64>) {
         assert(selection.allSatisfy { tiles[$0] != nil }, "Cesium selected a tile RealityKit has not built")
         guard selection != shownTiles else { return }
         for tileIdentifier in shownTiles where !selection.contains(tileIdentifier) {
@@ -58,7 +112,7 @@ final class GoogleTileRenderer {
 
     /// Builds a tile's entities for Cesium, which waits on
     /// `CesiumBridge.finishPreparingTile` before it may select the tile.
-    func prepare(tileIdentifier: UInt64, payloads: [CesiumPrimitivePayload]) {
+    private func prepare(tileIdentifier: UInt64, payloads: [CesiumPrimitivePayload]) {
         #if DEBUG
         if !loggedFirstPreparation {
             loggedFirstPreparation = true
@@ -94,7 +148,7 @@ final class GoogleTileRenderer {
         }
     }
 
-    func remove(tileIdentifier: UInt64) {
+    private func remove(tileIdentifier: UInt64) {
         shownTiles.remove(tileIdentifier)
         tiles.removeValue(forKey: tileIdentifier)?.container.removeFromParent()
     }

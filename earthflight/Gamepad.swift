@@ -25,6 +25,7 @@ final class Gamepad {
     // physical controller binds again through the new object GameController
     // hands out when it reconnects.
     private var boundController: GCController?
+    private var warningDelay = EarthflightTuning.gamepadWarningDelaySeconds
 
     // NotificationCenter declares these observer blocks `@Sendable` and offers
     // no main-actor alternative, so Swift 6 will not let the notification's
@@ -61,8 +62,11 @@ final class Gamepad {
         onPress = nil
     }
 
-    /// Whether a controller is bound, without which the craft cannot move.
-    var isConnected: Bool { boundController != nil }
+    /// Give the controller time to connect at launch. Later disconnects show immediately.
+    func shouldShowWarning(deltaTime: TimeInterval) -> Bool {
+        warningDelay -= deltaTime
+        return warningDelay <= 0 && boundController == nil
+    }
 
     /// This frame's input, or nil when no controller is bound.
     func currentInput() -> FlightInput? {

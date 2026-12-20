@@ -4,8 +4,7 @@ import GameController
 import simd
 
 /// The whole app: one immersive scene, built once, then flown one frame at a
-/// time. Everything that happens each frame is in the scene-update closure
-/// below, in the order it happens.
+/// time. The scene-update closure sets the order of work for each frame.
 struct ImmersiveView: View {
     /// The SwiftUI panels that hang in the scene.
     private enum Panel: Hashable {
@@ -33,8 +32,6 @@ struct ImmersiveView: View {
         RealityView { content, attachments in
             #if DEBUG
             NSLog("Startup: scene setup begins")
-            var waitingForHead = true
-            var waitingForTerrain = true
             #endif
             let renderer = GoogleTileRenderer(renderLocalFromEcef: flightState.renderLocalFromEcef)
             let sky = await SkyDome(ellipsoidHeightMeters: flightState.ellipsoidHeightMeters)
@@ -57,56 +54,17 @@ struct ImmersiveView: View {
             #if DEBUG
             NSLog("Startup: sky and panels ready, starting Cesium")
             #endif
-            CesiumBridge.startTiles(
-                apiKey: Bundle.main.googleMapsAPIKey,
-                settings: Self.tileSelectionSettings,
-                onPrepareTile: renderer.prepare(tileIdentifier:payloads:),
-                onTileFreed: renderer.remove(tileIdentifier:)
-            )
-
-            // Zero, so the first frame measures.
-            var secondsUntilGroundMeasurement = 0.0
-            // Counted from the first frame rather than from launch itself,
-            // which only lengthens the wait slightly.
-            var secondsUntilGamepadCheck = EarthflightTuning.gamepadWarningDelaySeconds
+            renderer.startTiles()
 
             sceneUpdateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
                 let deltaTime = event.deltaTime
 
-                // Fly. A jump takes the place of a frame of flight, and flight
-                // waits while one is being spoken and looked up.
-                var tileLookAhead = SIMD3<Double>.zero
-                if let destination = jumpTo.takePendingDestination() {
-                    flightState.jump(
-                        longitudeDegrees: destination.longitudeDegrees,
-                        latitudeDegrees: destination.latitudeDegrees,
-                        groundEllipsoidHeightMeters: destination.groundEllipsoidHeightMeters,
-                        heightAboveGroundMeters: EarthflightTuning.jumpHeightAboveGroundMeters
-                    )
-                } else if !jumpTo.isActive {
-                    // Measure actual craft movement in ECEF. Head turns, jumps and
-                    // floating-origin changes must never count as travel.
-                    let start = flightState.craftEcefPosition
-                    flightState.advance(input: gamepad.currentInput(), deltaTime: deltaTime)
-                    if deltaTime > 0 {
-                        tileLookAhead = (flightState.craftEcefPosition - start) *
-                            (EarthflightTuning.tileLoadLookAheadSeconds / deltaTime)
-                    }
-                    flightState.rebaseIfNeeded()
-                }
-                secondsUntilGroundMeasurement -= deltaTime
-                if secondsUntilGroundMeasurement <= 0 {
-                    secondsUntilGroundMeasurement = EarthflightTuning.groundMeasurementIntervalSeconds
-                    flightState.measureGround(
-                        CesiumBridge.groundBelow(ecefPosition: flightState.craftEcefPosition)
-                    )
-                }
-                // Not held by Jump To, so a size change already asked for still
-                // arrives while the craft waits.
+                let tileLookAhead = advanceFlight(deltaTime: deltaTime)
+                flightState.measureGroundIfDue(deltaTime: deltaTime)
+                // A size change already requested continues during Jump To.
                 giantMode.advance(deltaTime: deltaTime)
 
-                // Draw what that left. Double until the last moment; RealityKit
-                // takes Float.
+                // Compose in Double before handing the local transform to RealityKit.
                 let pose = flightState.presentation
                 let worldFromRenderLocal = simd_float4x4(FlightState.worldFromRenderLocal(
                     worldFromCraftAtLaunch: worldFromCraftAtLaunch,
@@ -121,12 +79,9 @@ struct ImmersiveView: View {
                     ellipsoidHeightMeters: flightState.ellipsoidHeightMeters,
                     deltaTime: deltaTime
                 )
-                // Written only on a change, like the rate-limit notice below.
-                secondsUntilGamepadCheck -= deltaTime
-                let isGamepadMissingNow = secondsUntilGamepadCheck <= 0 && !gamepad.isConnected
-                if isGamepadMissingNow != isGamepadMissing {
-                    isGamepadMissing = isGamepadMissingNow
-                }
+
+                let missing = gamepad.shouldShowWarning(deltaTime: deltaTime)
+                if missing != isGamepadMissing { isGamepadMissing = missing }
                 let worldFromHead = headTracking.currentWorldFromHead()
                 // The speed curve's height is the smoothed one, so the marks do
                 // not jump in depth each time the ground is measured.
@@ -140,53 +95,19 @@ struct ImmersiveView: View {
                     isGamepadWarningShown: isGamepadMissing,
                     deltaTime: deltaTime
                 )
-                // Written only on a change, so SwiftUI is not asked to redraw
-                // the notice every frame. The bridge logs a 429 only when it
-                // finally gives up on a tile, so these lines show the retries.
-                let isRateLimitedNow =
-                    CesiumBridge.secondsSinceRateLimit < EarthflightTuning.rateLimitNoticeSeconds
-                if isRateLimitedNow != isRateLimited {
-                    isRateLimited = isRateLimitedNow
-                    print(isRateLimitedNow
-                        ? "Google rate limit: HTTP 429, tile requests waiting to retry"
-                        : "Google rate limit: no 429 for \(EarthflightTuning.rateLimitNoticeSeconds) s")
-                }
+                updateRateLimitNotice()
 
-                // Stream. Cesium's camera is the wearer's actual head, carried
-                // back through exactly the transform just rendered. Head pose
-                // steers tile selection only; it never reaches the flight state
-                // or `earthRoot`.
-                guard let worldFromHead else {
-                    return
-                }
-                #if DEBUG
-                if waitingForHead {
-                    waitingForHead = false
-                    NSLog("Startup: first tracked frame")
-                }
-                #endif
+                // Map the tracked head back through the exact transform just drawn.
+                // Only tile selection sees head direction.
+                guard let worldFromHead else { return }
                 let ecefFromHead = flightState.ecefFromRenderLocal *
                     simd_double4x4(worldFromRenderLocal.inverse * worldFromHead)
-                // The head looks down its own -Z with +Y up. The bridge
-                // normalises both, which also removes giant mode's scale.
-                if let selection = CesiumBridge.updateTiles(
-                    cameraPosition: simd_make_double3(ecefFromHead.columns.3),
-                    direction: -simd_make_double3(ecefFromHead.columns.2),
-                    up: simd_make_double3(ecefFromHead.columns.1),
+                if let credits = renderer.updateTiles(
+                    ecefFromHead: ecefFromHead,
                     lookAhead: tileLookAhead,
                     deltaTime: deltaTime
-                ) {
-                    renderer.show(Set(selection.lazy.map(\.uint64Value)))
-                    #if DEBUG
-                    if waitingForTerrain && !selection.isEmpty {
-                        waitingForTerrain = false
-                        NSLog("Startup: first terrain selection shown")
-                    }
-                    #endif
-                    let currentAttribution = CesiumBridge.attribution
-                    if currentAttribution != attribution {
-                        attribution = currentAttribution
-                    }
+                ), credits != attribution {
+                    attribution = credits
                 }
             }
         } attachments: {
@@ -252,6 +173,36 @@ struct ImmersiveView: View {
         }
     }
 
+    /// A jump replaces a frame of flight. Only ordinary movement contributes
+    /// to tile prediction, so a teleport cannot produce a planet-sized lead.
+    private func advanceFlight(deltaTime: TimeInterval) -> SIMD3<Double> {
+        if let destination = jumpTo.takePendingDestination() {
+            flightState.jump(
+                longitudeDegrees: destination.longitudeDegrees,
+                latitudeDegrees: destination.latitudeDegrees,
+                groundEllipsoidHeightMeters: destination.groundEllipsoidHeightMeters,
+                heightAboveGroundMeters: EarthflightTuning.jumpHeightAboveGroundMeters
+            )
+            return .zero
+        }
+        guard !jumpTo.isActive else { return .zero }
+        let start = flightState.craftEcefPosition
+        flightState.advance(input: gamepad.currentInput(), deltaTime: deltaTime)
+        flightState.rebaseIfNeeded()
+        guard deltaTime > 0 else { return .zero }
+        return (flightState.craftEcefPosition - start) *
+            (EarthflightTuning.tileLoadLookAheadSeconds / deltaTime)
+    }
+
+    private func updateRateLimitNotice() {
+        let limited = CesiumBridge.secondsSinceRateLimit < EarthflightTuning.rateLimitNoticeSeconds
+        guard limited != isRateLimited else { return }
+        isRateLimited = limited
+        print(limited
+            ? "Google rate limit: HTTP 429, tile requests waiting to retry"
+            : "Google rate limit: no 429 for \(EarthflightTuning.rateLimitNoticeSeconds) s")
+    }
+
     /// Places the panels in the immersive world. An attachment is an entity in
     /// the scene; a window overlay does not present over a full immersive
     /// `RealityView` on hardware. Positions are metres from the immersive
@@ -292,21 +243,6 @@ struct ImmersiveView: View {
             credits.orientation = simd_quatf(angle: .pi / 2, axis: [1, 0, 0])
             content.add(credits)
         }
-    }
-
-    private static var tileSelectionSettings: CesiumTileSelectionSettings {
-        CesiumTileSelectionSettings(
-            maximumScreenSpaceErrorHeadsetPixels: EarthflightTuning.maximumScreenSpaceErrorHeadsetPixels,
-            headsetPixelsPerDegree: EarthflightTuning.headsetPixelsPerDegree,
-            horizontalFieldOfViewDegrees: EarthflightTuning.tileSelectionHorizontalFieldOfViewDegrees,
-            verticalFieldOfViewDegrees: EarthflightTuning.tileSelectionVerticalFieldOfViewDegrees,
-            forbidHoles: EarthflightTuning.forbidTileHoles,
-            loadingDescendantLimit: EarthflightTuning.loadingDescendantLimit,
-            maximumSimultaneousTileLoads: EarthflightTuning.maximumSimultaneousTileLoads,
-            maximumCachedBytes: EarthflightTuning.maximumCachedBytes,
-            loadPriorityDistanceWeight: EarthflightTuning.tileLoadPriorityDistanceWeight,
-            maximumHoldSeconds: EarthflightTuning.maximumTileSelectionHoldSeconds
-        )
     }
 
     /// Ends the session explicitly rather than leaving it to whatever order ARC

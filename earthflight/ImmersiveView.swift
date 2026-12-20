@@ -36,7 +36,7 @@ struct ImmersiveView: View {
             #if DEBUG
             NSLog("Startup: scene setup begins")
             #endif
-            let renderer = GoogleTileRenderer(renderLocalFromEcef: flightState.renderLocalFromEcef)
+            let renderer = await GoogleTileRenderer(renderLocalFromEcef: flightState.renderLocalFromEcef)
             let sky = await SkyDome(ellipsoidHeightMeters: flightState.ellipsoidHeightMeters)
             self.sky = sky
             renderer.earthRoot.addChild(sky.entity)
@@ -99,7 +99,8 @@ struct ImmersiveView: View {
                     if let worldFromHead {
                         reveal.haze.position = simd_make_float3(worldFromHead.columns.3)
                     }
-                    reveal.advance(deltaTime: deltaTime, tracking: worldFromHead != nil)
+                    reveal.advance(deltaTime: deltaTime, tracking: worldFromHead != nil,
+                                   worldScale: Float(giantMode.worldScale))
                 }
                 jumpTo.updateArrivalCard(isCovered: reveal.isCovered)
                 // At giant scale even the ground can be inside the haze sphere.
@@ -124,6 +125,9 @@ struct ImmersiveView: View {
 
                 // Map the tracked head back through the exact transform just drawn.
                 // Only tile selection sees head direction.
+                defer {
+                    renderer.updateHaze(progress: reveal.progress, worldScale: Float(giantMode.worldScale))
+                }
                 guard let worldFromHead else { return }
                 let ecefFromHead = flightState.ecefFromRenderLocal *
                     simd_double4x4(worldFromRenderLocal.inverse * worldFromHead)
@@ -317,8 +321,14 @@ private final class TerrainReveal {
         return material
     }()
 
-    lazy var haze = ModelEntity(mesh: .generateSphere(radius: EarthflightTuning.hazeRadiusMeters),
-                                materials: [backdrop])
+    let haze = Entity()
+    private lazy var cover = ModelEntity(mesh: .generateSphere(radius: EarthflightTuning.hazeRadiusMeters),
+                                        materials: [backdrop])
+
+    var progress: Float? {
+        guard haze.isEnabled, fading > 0 else { return nil }
+        return Float(fading / EarthflightTuning.hazeFadeSeconds)
+    }
 
     func begin(intro: Bool) {
         isLaunch = intro
@@ -328,17 +338,20 @@ private final class TerrainReveal {
         fading = 0
         // During the hold, ordinary opaque depth testing puts the backdrop
         // behind the attachments. A depth-ignoring overlay can cover them.
-        haze.components.remove(OpacityComponent.self)
-        haze.model?.materials = [backdrop]
+        if cover.parent == nil { haze.addChild(cover) }
+        cover.scale = .one
+        cover.components.remove(OpacityComponent.self)
+        cover.model?.materials = [backdrop]
         haze.isEnabled = true
     }
 
     func dismiss() {
         introPanel?.isEnabled = false
         haze.isEnabled = false
+        fading = 0
     }
 
-    func advance(deltaTime: TimeInterval, tracking: Bool) {
+    func advance(deltaTime: TimeInterval, tracking: Bool, worldScale: Float) {
         if fading == 0 {
             let firstFrame = waited == 0
             waited += deltaTime
@@ -353,20 +366,24 @@ private final class TerrainReveal {
                 guard settled >= EarthflightTuning.terrainSettleSeconds ||
                         waited >= EarthflightTuning.hazeMaximumWaitSeconds else { return }
             }
-            // Only the fade needs to blend over terrain inside the sphere.
-            var overlay = backdrop
-            overlay.blending = .transparent(opacity: .init(scale: 1))
-            overlay.readsDepth = false
-            overlay.writesDepth = false
-            haze.model?.materials = [overlay]
+            // During the reveal the terrain shader handles every opaque surface.
+            // Move the cover behind the landscape to fade the sky last.
+            var skyCover = backdrop
+            skyCover.blending = .transparent(opacity: .init(scale: 1))
+            skyCover.writesDepth = false
+            cover.model?.materials = [skyCover]
         }
         fading += deltaTime
         guard fading < EarthflightTuning.hazeFadeSeconds else {
             dismiss()
             return
         }
-        let t = Float(fading / EarthflightTuning.hazeFadeSeconds)
-        haze.components.set(OpacityComponent(opacity: 1 - t * t * (3 - 2 * t)))
+        let radius = EarthflightTuning.skyDomeRadiusMeters * worldScale
+        cover.scale = .init(repeating: (radius * 0.9) / EarthflightTuning.hazeRadiusMeters)
+        let duration = EarthflightTuning.hazePointFadeFraction
+        let remaining = Float(1 - fading / EarthflightTuning.hazeFadeSeconds)
+        let t = min(1, remaining / duration)
+        cover.components.set(OpacityComponent(opacity: t * t * (3 - 2 * t)))
     }
 }
 

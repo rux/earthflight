@@ -1,0 +1,93 @@
+#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def Xform "Root"
+{
+    def Material "Haze"
+    {
+        asset inputs:tile = @@
+        color3f inputs:tint = (1, 1, 1)
+        float inputs:range = 1
+        float inputs:low = 0
+        float inputs:high = 1
+        token outputs:mtlx:surface.connect = </Root/Haze/Surface.outputs:out>
+
+        def Shader "Position"
+        {
+            uniform token info:id = "ND_position_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "Eye"
+        {
+            uniform token info:id = "ND_realitykit_cameraposition_vector3"
+            string inputs:space = "world"
+            float3 outputs:out
+        }
+        def Shader "Offset"
+        {
+            uniform token info:id = "ND_subtract_vector3"
+            float3 inputs:in1.connect = </Root/Haze/Position.outputs:out>
+            float3 inputs:in2.connect = </Root/Haze/Eye.outputs:out>
+            float3 outputs:out
+        }
+        def Shader "Distance"
+        {
+            uniform token info:id = "ND_magnitude_vector3"
+            float3 inputs:in.connect = </Root/Haze/Offset.outputs:out>
+            float outputs:out
+        }
+        def Shader "Sum"
+        {
+            uniform token info:id = "ND_add_float"
+            float inputs:in1.connect = </Root/Haze/Distance.outputs:out>
+            float inputs:in2.connect = </Root/Haze.inputs:range>
+            float outputs:out
+        }
+        def Shader "Delay"
+        {
+            uniform token info:id = "ND_divide_float"
+            float inputs:in1.connect = </Root/Haze/Distance.outputs:out>
+            float inputs:in2.connect = </Root/Haze/Sum.outputs:out>
+            float outputs:out
+        }
+        def Shader "Amount"
+        {
+            uniform token info:id = "ND_smoothstep_float"
+            float inputs:in.connect = </Root/Haze/Delay.outputs:out>
+            float inputs:low.connect = </Root/Haze.inputs:low>
+            float inputs:high.connect = </Root/Haze.inputs:high>
+            float outputs:out
+        }
+        def Shader "UV"
+        {
+            uniform token info:id = "ND_texcoord_vector2"
+            int inputs:index = 0
+            float2 outputs:out
+        }
+        def Shader "Image"
+        {
+            uniform token info:id = "ND_image_color3"
+            asset inputs:file.connect = </Root/Haze.inputs:tile>
+            float2 inputs:texcoord.connect = </Root/Haze/UV.outputs:out>
+            color3f outputs:out
+        }
+        def Shader "Mix"
+        {
+            uniform token info:id = "ND_mix_color3"
+            color3f inputs:fg.connect = </Root/Haze.inputs:tint>
+            color3f inputs:bg.connect = </Root/Haze/Image.outputs:out>
+            float inputs:mix.connect = </Root/Haze/Amount.outputs:out>
+            color3f outputs:out
+        }
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_realitykit_unlit_surfaceshader"
+            color3f inputs:color.connect = </Root/Haze/Mix.outputs:out>
+            token outputs:out
+        }
+    }
+}

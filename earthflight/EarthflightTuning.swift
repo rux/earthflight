@@ -22,6 +22,10 @@ nonisolated enum EarthflightTuning {
     static let hazeMaximumWaitSeconds = 6.0
     // Seconds for the haze to clear after either hold.
     static let hazeFadeSeconds = 3.0
+    // Earth metres at which a surface has half the maximum reveal delay.
+    static let hazeHalfDelayMeters: Float = 1_000
+    // Fraction of the reveal spent fading each point. The rest spreads the start times.
+    static let hazePointFadeFraction: Float = 0.45
     // Metres around the head, beyond the panels and overhead credits.
     static let hazeRadiusMeters: Float = 3
     // Pale atmospheric blue in sRGB, each channel from zero to one.

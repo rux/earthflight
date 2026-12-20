@@ -11,7 +11,8 @@ final class GoogleTileRenderer {
     let earthRoot = Entity()
 
     private struct Primitive {
-        let entity: Entity
+        let entity: ModelEntity
+        let material: UnlitMaterial
         let ecefFromLocal: simd_double4x4
     }
 
@@ -40,8 +41,58 @@ final class GoogleTileRenderer {
         }
     }
 
-    init(renderLocalFromEcef: simd_double4x4) {
+    private var hazeMaterial: ShaderGraphMaterial
+    private var hazyTiles: Set<UInt64> = []
+
+    init(renderLocalFromEcef: simd_double4x4) async {
         self.renderLocalFromEcef = renderLocalFromEcef
+        let color = EarthflightTuning.hazeColor
+        do {
+            hazeMaterial = try await ShaderGraphMaterial(named: "/Root/Haze", from: "TerrainHaze.usda")
+            try hazeMaterial.setParameter(name: "tint", value: .color(UIColor(
+                red: color.x, green: color.y, blue: color.z, alpha: 1
+            )))
+        } catch {
+            fatalError("Cannot load TerrainHaze.usda: \(error)")
+        }
+    }
+
+    /// Run after publication so new tiles join the current fade on their first frame.
+    func updateHaze(progress: Float?, worldScale: Float) {
+        guard progress != nil || !hazyTiles.isEmpty else { return }
+        let active = progress == nil ? Set<UInt64>() : shownTiles
+        for id in hazyTiles.subtracting(active) {
+            guard let tile = tiles[id] else { continue }
+            for primitive in tile.primitives {
+                primitive.entity.model?.materials = [primitive.material]
+            }
+        }
+        hazyTiles = active
+        guard let progress else { return }
+
+        // The shader computes d / (d + range) at each fragment in world metres.
+        // Slide smoothstep's edges past that delay, from the eye to infinity.
+        let duration = EarthflightTuning.hazePointFadeFraction
+        let spread = 1 - duration
+        do {
+            try hazeMaterial.setParameter(name: "range", value: .float(
+                EarthflightTuning.hazeHalfDelayMeters * worldScale
+            ))
+            try hazeMaterial.setParameter(name: "low", value: .float((progress - duration) / spread))
+            try hazeMaterial.setParameter(name: "high", value: .float(progress / spread))
+            for id in active {
+                guard let tile = tiles[id] else { continue }
+                for primitive in tile.primitives {
+                    guard let texture = primitive.material.color.texture else { continue }
+                    var material = hazeMaterial
+                    material.faceCulling = primitive.material.faceCulling
+                    try material.setParameter(name: "tile", value: .textureResource(texture.resource))
+                    primitive.entity.model?.materials = [material]
+                }
+            }
+        } catch {
+            fatalError("Cannot set terrain haze: \(error)")
+        }
     }
 
     func startTiles() {
@@ -184,6 +235,7 @@ final class GoogleTileRenderer {
         material.faceCulling = payload.doubleSided ? .none : .back
         return Primitive(
             entity: ModelEntity(mesh: mesh, materials: [material]),
+            material: material,
             ecefFromLocal: payload.ecefFromPrimitiveLocal
         )
     }

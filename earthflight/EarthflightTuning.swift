@@ -12,6 +12,8 @@ nonisolated enum EarthflightTuning {
     static let controllerDeadZone: Float = 0.12
     static let yawRateRadiansPerSecond: Float = 1.2
     static let pitchRateRadiansPerSecond: Float = 1.0
+    // Seconds for a button press to ease from the current tilt to either endpoint.
+    static let viewTiltTransitionSeconds: Double = 1.0
     static let rollRateRadiansPerSecond: Float = 0.45
 
     // MARK: - Flight
@@ -151,6 +153,9 @@ nonisolated enum EarthflightTuning {
     static let gamepadWarningDelaySeconds: Double = 3
 
     // MARK: - Giant mode
+
+    // Doublings above life size at launch. Seven gives a 1:128 model world.
+    static let launchGiantDoublings = 7
 
     // The wearer's size steps in doublings: D-pad up grows, down shrinks. Zero
     // is the one-to-one world and the floor. A count rather than a multiplier,

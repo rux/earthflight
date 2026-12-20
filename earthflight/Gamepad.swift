@@ -13,6 +13,8 @@ final class Gamepad {
     enum Button: CaseIterable {
         case jumpTo
         case cycleHeadUpDisplay
+        case toggleOverhead
+        case toggleOverheadFallback
         case resetView
         /// How large the wearer is. See `GiantMode`.
         case grow
@@ -69,7 +71,7 @@ final class Gamepad {
     }
 
     /// This frame's input, or nil when no controller is bound.
-    func currentInput() -> FlightInput? {
+    func currentInput() -> (flight: FlightInput, tilt: Float)? {
         guard let gamepad = boundController?.extendedGamepad else {
             return nil
         }
@@ -77,19 +79,18 @@ final class Gamepad {
         // pair adds the boost.
         let climbing = gamepad.leftShoulder.isPressed || gamepad.rightShoulder.isPressed
         let descending = gamepad.leftTrigger.isPressed || gamepad.rightTrigger.isPressed
-        return FlightInput(
+        let rightStick = Self.deadZoned(gamepad.rightThumbstick)
+        let flight = FlightInput(
             leftStick: Self.deadZoned(gamepad.leftThumbstick),
-            rightStick: Self.deadZoned(gamepad.rightThumbstick),
+            // Only yaw reaches flight, even when the stick is pushed diagonally.
+            rightStick: [rightStick.x, 0],
             vertical: (climbing ? 1 : 0) - (descending ? 1 : 0),
-            // The face buttons are a fixed diamond by position, whatever their
-            // labels: A bottom, B right, X left, Y top. The left one rolls left
-            // and the top one rolls right.
-            roll: (gamepad.buttonY.isPressed ? 1 : 0) - (gamepad.buttonX.isPressed ? 1 : 0),
             isBoosting: gamepad.leftThumbstickButton?.isPressed ?? false,
             isVerticalBoosting:
                 (gamepad.leftShoulder.isPressed && gamepad.rightShoulder.isPressed) ||
                 (gamepad.leftTrigger.isPressed && gamepad.rightTrigger.isPressed)
         )
+        return (flight, rightStick.y)
     }
 
     /// The element behind each one-shot button. `buttonMenu` is the primary
@@ -102,6 +103,8 @@ final class Gamepad {
         switch button {
         case .jumpTo: gamepad.buttonMenu
         case .cycleHeadUpDisplay: gamepad.buttonOptions
+        case .toggleOverhead: gamepad.buttons[GCInputButtonShare]
+        case .toggleOverheadFallback: gamepad.buttonA
         case .resetView: gamepad.rightThumbstickButton
         case .grow: gamepad.dpad.up
         case .shrink: gamepad.dpad.down
@@ -131,6 +134,9 @@ final class Gamepad {
         boundController = controller
         print("Controller connected: vendor=\(controller.vendorName ?? "unknown"), category=\(controller.productCategory)")
 
+        // Request Capture directly. Keep the bottom face button available
+        // even if the system reserves Capture or omits it from the profile.
+        gamepad.buttons[GCInputButtonShare]?.preferredSystemGestureState = .disabled
         for button in Button.allCases {
             Self.element(for: button, on: gamepad)?.pressedChangedHandler = { [weak self] _, _, pressed in
                 if pressed { self?.onPress?(button) }
@@ -144,6 +150,7 @@ final class Gamepad {
         }
         boundController = nil
         if let gamepad = controller.extendedGamepad {
+            gamepad.buttons[GCInputButtonShare]?.preferredSystemGestureState = .enabled
             for button in Button.allCases {
                 Self.element(for: button, on: gamepad)?.pressedChangedHandler = nil
             }

@@ -130,6 +130,7 @@ final class HeadUpDisplay {
     /// mark anyway.
     func update(
         craftOrientation: simd_quatf,
+        viewTilt: simd_quatf,
         groundDistanceHeightMeters: Double,
         altimeterHeightMeters: Double,
         headWorldPosition: SIMD3<Float>?,
@@ -145,21 +146,19 @@ final class HeadUpDisplay {
 
         // Geodetic up in the craft's axes, where the nose is -Z. The head is
         // in room metres, which are `1 / worldScale` world metres each.
-        let up = craftOrientation.inverse.act(SIMD3<Float>(0, 1, 0))
+        // Tilt geodetic up with the world. The upright crosshair and its
+        // altimeter share the depth of the centre ray throughout the tilt.
+        let up = viewTilt.act(craftOrientation.inverse.act(SIMD3<Float>(0, 1, 0)))
         let head = headWorldPosition.map { entity.convert(position: $0, from: nil) } ?? .zero
         let headHeightMeters = groundDistanceHeightMeters + Double(simd_dot(head, up)) / worldScale
         let noseDistance = worldScale * Self.groundDistanceMeters(
             heightMeters: headHeightMeters,
             sineOfElevation: Double(-up.z)
         )
-        let horizonDistance = worldScale * Self.groundDistanceMeters(
-            heightMeters: headHeightMeters,
-            sineOfElevation: 0
-        )
         ring.position = head
         ring.scale = .init(repeating: Float(noseDistance))
         horizonBar.position = head
-        horizonBar.scale = .init(repeating: Float(horizonDistance))
+        horizonBar.scale = .init(repeating: Float(noseDistance))
         horizonBar.orientation = Self.horizonOrientation(craftOrientation: craftOrientation)
 
         altimeter.isEnabled = mode == .marksAndAltimeter

@@ -18,7 +18,8 @@ struct ImmersiveView: View {
     @State private var gamepad = Gamepad()
     @State private var headTracking = HeadTracking()
     @State private var jumpTo = JumpTo()
-    @State private var giantMode = GiantMode()
+    @State private var giantMode = GiantMode(doublings: EarthflightTuning.launchGiantDoublings)
+    @State private var viewTilt = ViewTilt()
     @State private var headUpDisplay = HeadUpDisplay()
     @State private var sky: SkyDome?
     @State private var attribution = ""
@@ -39,9 +40,8 @@ struct ImmersiveView: View {
             renderer.earthRoot.addChild(sky.entity)
             content.add(renderer.earthRoot)
 
-            // The craft's pose in the immersive world, fixed from launch.
-            // `earthRoot` starts at identity, so where the craft sits in the
-            // render frame now is where it sits in the world for good.
+            // Rotate about the craft before placing it at launch height. +90°
+            // about X brings down (-Y) to the front (-Z) and forward to the top.
             let worldFromCraftAtLaunch = flightState.renderLocalFromCraft
 
             // The craft never moves in the world, so the display's frame is
@@ -59,15 +59,18 @@ struct ImmersiveView: View {
             sceneUpdateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
                 let deltaTime = event.deltaTime
 
-                let tileLookAhead = advanceFlight(deltaTime: deltaTime)
+                let input = jumpTo.isActive ? nil : gamepad.currentInput()
+                viewTilt.advance(stick: input?.tilt ?? 0, deltaTime: deltaTime)
+                let tileLookAhead = advanceFlight(input: input?.flight, deltaTime: deltaTime)
                 flightState.measureGroundIfDue(deltaTime: deltaTime)
                 // A size change already requested continues during Jump To.
                 giantMode.advance(deltaTime: deltaTime)
 
                 // Compose in Double before handing the local transform to RealityKit.
                 let pose = flightState.presentation
+                let tilt = simd_quatd(angle: viewTilt.radians, axis: [1, 0, 0])
                 let worldFromRenderLocal = simd_float4x4(FlightState.worldFromRenderLocal(
-                    worldFromCraftAtLaunch: worldFromCraftAtLaunch,
+                    worldFromCraftAtLaunch: worldFromCraftAtLaunch * simd_double4x4(tilt),
                     renderLocalFromCraft: pose.craft,
                     worldScale: giantMode.worldScale
                 ))
@@ -87,6 +90,7 @@ struct ImmersiveView: View {
                 // not jump in depth each time the ground is measured.
                 headUpDisplay.update(
                     craftOrientation: pose.attitude,
+                    viewTilt: simd_quatf(vector: SIMD4<Float>(tilt.vector)),
                     groundDistanceHeightMeters: flightState.speedReferenceHeightMeters,
                     altimeterHeightMeters: flightState.heightAboveMeasuredGroundMeters,
                     headWorldPosition: worldFromHead.map { simd_make_float3($0.columns.3) },
@@ -161,6 +165,7 @@ struct ImmersiveView: View {
                 switch button {
                 case .jumpTo: jumpTo.start()
                 case .cycleHeadUpDisplay: headUpDisplay.cycleMode()
+                case .toggleOverhead, .toggleOverheadFallback: viewTilt.toggle()
                 case .resetView: flightState.resetView()
                 case .grow: giantMode.grow()
                 case .shrink: giantMode.shrink()
@@ -175,7 +180,7 @@ struct ImmersiveView: View {
 
     /// A jump replaces a frame of flight. Only ordinary movement contributes
     /// to tile prediction, so a teleport cannot produce a planet-sized lead.
-    private func advanceFlight(deltaTime: TimeInterval) -> SIMD3<Double> {
+    private func advanceFlight(input: FlightInput?, deltaTime: TimeInterval) -> SIMD3<Double> {
         if let destination = jumpTo.takePendingDestination() {
             flightState.jump(
                 longitudeDegrees: destination.longitudeDegrees,
@@ -187,7 +192,7 @@ struct ImmersiveView: View {
         }
         guard !jumpTo.isActive else { return .zero }
         let start = flightState.craftEcefPosition
-        flightState.advance(input: gamepad.currentInput(), deltaTime: deltaTime)
+        flightState.advance(input: input, deltaTime: deltaTime)
         flightState.rebaseIfNeeded()
         guard deltaTime > 0 else { return .zero }
         return (flightState.craftEcefPosition - start) *
@@ -257,5 +262,48 @@ struct ImmersiveView: View {
         jumpTo.cancel()
         sky?.stop()
         CesiumBridge.stopTiles()
+    }
+}
+
+/// Presentation only. The button alternates destinations, even mid-transition.
+private final class ViewTilt {
+    private(set) var radians = 0.0
+    private var overhead = false
+    private var startAngle = 0.0
+    private var elapsed: TimeInterval?
+
+    func toggle() {
+        overhead.toggle()
+        startAngle = radians
+        elapsed = 0
+    }
+
+    func advance(stick: Float, deltaTime: TimeInterval) {
+        let limit = Double.pi / 2
+        if let elapsed {
+            // The button owns the tilt until arrival.
+            let duration = EarthflightTuning.viewTiltTransitionSeconds
+            let time = elapsed + deltaTime
+            let target = overhead ? limit : 0
+            guard time < duration else {
+                radians = target
+                self.elapsed = nil
+                return
+            }
+            let t = time / duration
+            // Quintic smootherstep gives zero velocity and acceleration at both ends.
+            let progress = t * t * t * (10 + t * (6 * t - 15))
+            radians = startAngle + (target - startAngle) * progress
+            self.elapsed = time
+            return
+        }
+
+        // Pushing forward tips the view down. Reaching an endpoint manually
+        // makes the next press travel to the opposite one.
+        let step = Double(stick * EarthflightTuning.pitchRateRadiansPerSecond) * deltaTime
+        radians = min(limit, max(0, radians + step))
+        if radians == 0 || radians == limit {
+            overhead = radians == limit
+        }
     }
 }

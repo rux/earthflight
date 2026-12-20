@@ -9,10 +9,11 @@ This project is here because there was not a simple Google Earth style viewer co
 ## How?
 These instructions assume a Nintendo Switch Pro controller, but will work for Xbox/Playstation even though the buttons are named differently.
  - Use the left thumbstick to go forwards/backwards/strafe.
- - Point in a new direction with the right thumbstick.
+ - Turn with the right thumbstick. Push forward to tilt the view down, pull back to return to level. Movement stays horizontal at every angle.
  - Shoulder triggers, top and bottom, will raise/lower altitude
- - Clicking the right thumbstick resets your horizon
- - Pressing up and down on the left d-pad will change the size of everything (ever wanted to be a giant?)
+ - Click the right thumbstick to face north.
+ - Press Capture (square below minus) or the bottom face button (B) to glide to the next preset (level or overhead) in one second. In overhead view, forward moves toward the top of the map.
+ - You start at 128 times life size. D-pad up doubles your size and down halves it.
  - Pressing the + button on the right will let you speak, and teleport to where it thinks you said
  - Pressing the - button on the left will cycle the HUD view
  - Pressing the Home button will exit.

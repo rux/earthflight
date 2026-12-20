@@ -28,10 +28,15 @@ import Foundation
 final class GiantMode {
     /// Where the D-pad has asked to be. Zero is the one-to-one world and the
     /// floor; the ceiling is `EarthflightTuning.maximumGiantDoublings`.
-    private var targetDoublings = 0
+    private var targetDoublings: Int
 
     /// Where the render currently is, chasing the target.
-    private var currentDoublings: Double = 0
+    private var currentDoublings: Double
+
+    init(doublings: Int = 0) {
+        targetDoublings = min(max(0, doublings), EarthflightTuning.maximumGiantDoublings)
+        currentDoublings = Double(targetDoublings)
+    }
 
     /// How many times larger the wearer is than at baseline.
     var sizeMultiplier: Double { exp2(currentDoublings) }
